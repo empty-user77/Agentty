@@ -75,6 +75,16 @@ impl Workbench {
             Some(view) => view,
             None => {
                 let view = cx.new(|cx| RemoteView::new(window, cx));
+                let workbench = cx.weak_entity();
+                view.update(cx, |view, _| {
+                    view.set_back(move |window, cx| {
+                        let _ = workbench.update(cx, |this, cx| {
+                            if this.remote_mode.active {
+                                this.toggle_remote_mode(window, cx);
+                            }
+                        });
+                    })
+                });
                 cx.observe(&view, |_, _, cx| cx.notify()).detach();
                 self.remote_mode.view = Some(view.clone());
                 view

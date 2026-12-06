@@ -44,6 +44,8 @@ pub struct RemoteView {
     shown: bool,
     /// ⌘W just closed the tab in front: the keys go to the one that comes next.
     closing: bool,
+    /// The way back to local mode from the connect page, where this view shares its window with it.
+    back: Option<Back>,
     session: Option<Session>,
     // The connect page.
     address: Entity<TextInput>,
@@ -83,7 +85,15 @@ struct Session {
     notice: Option<String>,
 }
 
+/// What the connect page's close button does.
+type Back = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 impl RemoteView {
+    /// Gives the connect page its close button: `back` returns to local mode.
+    pub fn set_back(&mut self, back: impl Fn(&mut Window, &mut App) + 'static) {
+        self.back = Some(std::rc::Rc::new(back));
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = unbounded::<Msg>();
         cx.spawn_in(window, async move |this, cx| {
@@ -127,6 +137,7 @@ impl RemoteView {
             generation: 0,
             shown: false,
             closing: false,
+            back: None,
             session: None,
             address,
             password,
@@ -894,7 +905,22 @@ impl RemoteView {
                             .items_center()
                             .gap_2()
                             .child(crate::ui::icon("remote-desktop", 20., hex(Chrome::BRIGHT)))
-                            .child(div().t_title().text_color(hex(Chrome::BRIGHT)).child(t(cx, "remote_mode.title"))),
+                            .child(div().flex_1().min_w_0().t_title().text_color(hex(Chrome::BRIGHT)).child(t(cx, "remote_mode.title")))
+                            // Nothing is connected yet: closing the page is going back to local mode.
+                            .when(self.back.is_some(), |d| {
+                                d.child(crate::ui::icon_only_sized(
+                                    "remote-connect-close",
+                                    "x",
+                                    24.,
+                                    15.,
+                                    cx.listener(|this, _, window, cx| {
+                                        // After this update: going back updates this view too.
+                                        if let Some(back) = this.back.clone() {
+                                            window.defer(cx, move |window, cx| back(window, cx));
+                                        }
+                                    }),
+                                ))
+                            }),
                     )
                     .when_some(asking, |d, target| {
                         d.child(
