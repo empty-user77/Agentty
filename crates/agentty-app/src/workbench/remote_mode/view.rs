@@ -42,6 +42,8 @@ pub struct RemoteView {
     generation: u64,
     /// Remote mode is in front: streams run only then.
     shown: bool,
+    /// ⌘W just closed the tab in front: the keys go to the one that comes next.
+    closing: bool,
     session: Option<Session>,
     // The connect page.
     address: Entity<TextInput>,
@@ -84,14 +86,14 @@ struct Session {
 impl RemoteView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = unbounded::<Msg>();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(first) = rx.next().await {
                 // Everything that came in meanwhile goes in one update.
                 let mut batch = vec![first];
                 while let Ok(more) = rx.try_recv() {
                     batch.push(more);
                 }
-                if this.update(cx, |view, cx| view.take(batch, cx)).is_err() {
+                if this.update_in(cx, |view, window, cx| view.take(batch, window, cx)).is_err() {
                     break;
                 }
             }
@@ -124,6 +126,7 @@ impl RemoteView {
             tx,
             generation: 0,
             shown: false,
+            closing: false,
             session: None,
             address,
             password,
@@ -432,7 +435,7 @@ impl RemoteView {
     // Live
     // -----------------------------------------------------------------------------------------
 
-    fn take(&mut self, batch: Vec<Msg>, cx: &mut Context<Self>) {
+    fn take(&mut self, batch: Vec<Msg>, window: &mut Window, cx: &mut Context<Self>) {
         let generation = self.generation;
         let mut changed = false;
         let mut resync = false;
@@ -491,8 +494,22 @@ impl RemoteView {
             return;
         }
         if resync {
+            let before = session.focused;
+            // Whether the keys are this view's: on one of its terminals (one whose tab just went
+            // is still the focused one, though no longer drawn), inside it, or nowhere at all.
+            let keys_here = window.focused(cx).is_none()
+                || self.focus.contains_focused(window, cx)
+                || session.terminals.values().any(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window))
+                || std::mem::take(&mut self.closing);
             self.settle(cx);
             self.sync_streams(cx);
+            // The pane in front changed under the keyboard (a tab opened here, a workspace woken,
+            // the tab in front closed): the keys go to the one in front now. A field somewhere
+            // else keeps them.
+            let moved = self.session.as_ref().is_some_and(|session| session.focused != before);
+            if moved && self.shown && keys_here {
+                self.focus_front(window, cx);
+            }
         }
         if changed {
             cx.notify();
@@ -640,6 +657,9 @@ impl RemoteView {
         let Some(session) = self.session.as_ref() else { return false };
         let (Some(workspace), Some(tab)) = (session.workspace, current_tab(session)) else { return false };
         let pane = session.focused.filter(|p| tab.panes.contains(p)).unwrap_or(tab.active_pane);
+        // The shortcut is handled above this view, and the keys are left there: they come back to
+        // the tab that takes this one's place.
+        self.closing = true;
         self.close_tab(workspace, pane, cx);
         true
     }
