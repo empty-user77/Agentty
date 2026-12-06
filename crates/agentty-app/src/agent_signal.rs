@@ -1139,8 +1139,11 @@ mod tests {
     #[test]
     fn a_hook_says_where_the_session_works() {
         let at = |payload: &str| parse_line(&format!("7\tworking\t{payload}")).unwrap().detail.cwd;
-        assert_eq!(at(r#"{"cwd":"/work/app-feature"}"#).as_deref(), Some(std::path::Path::new("/work/app-feature")));
-        assert_eq!(at(r#"{"cwd":"/work/app-feature","agent_id":"a1"}"#), None);
+        // An absolute path of this platform (`/work/…` is not one on Windows).
+        let folder = std::env::temp_dir().join("app-feature");
+        assert!(folder.is_absolute());
+        assert_eq!(at(&serde_json::json!({ "cwd": folder }).to_string()).as_deref(), Some(folder.as_path()));
+        assert_eq!(at(&serde_json::json!({ "cwd": folder, "agent_id": "a1" }).to_string()), None);
         assert_eq!(at(r#"{"cwd":"app-feature"}"#), None);
         assert_eq!(at(r#"{"cwd":""}"#), None);
         assert_eq!(at(r#"{"tool_name":"Bash"}"#), None);
