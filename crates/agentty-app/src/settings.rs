@@ -828,11 +828,44 @@ pub struct RemoteSettings {
     /// from the Remote access page, or seen working by a start. Remote access is turned on only
     /// for one of these.
     pub certificates: Vec<String>,
+    /// Remote mode: other Agenttys this app connected to, newest first. Only addresses and names;
+    /// each one's sign-in is in the credential store, and the web password is never kept.
+    pub servers: Vec<RemoteServer>,
+    /// Where remote mode opens: asked each time, in the window it is started from, or in a window
+    /// of its own.
+    pub mode_window: RemoteModeWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteModeWindow {
+    #[default]
+    Ask,
+    Same,
+    New,
+}
+
+/// Another Agentty that remote mode connected to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteServer {
+    /// `https://machine.tailnet.ts.net:8743`.
+    pub url: String,
+    /// Its machine name, as Tailscale calls it.
+    pub name: String,
 }
 
 impl Default for RemoteSettings {
     fn default() -> Self {
-        RemoteSettings { feature: true, enabled: false, https_port: 8743, keep_awake: true, certificates: Vec::new() }
+        RemoteSettings {
+            feature: true,
+            enabled: false,
+            https_port: 8743,
+            keep_awake: true,
+            certificates: Vec::new(),
+            servers: Vec::new(),
+            mode_window: RemoteModeWindow::Ask,
+        }
     }
 }
 

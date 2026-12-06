@@ -2192,7 +2192,14 @@ fn device_name(agent: &str) -> String {
         "?"
     };
     // The Agentty app names itself in its user agent, so its devices show as the app, not a browser.
-    let browser = if agent.contains("AgenttyRemote/") { "Agentty Remote" } else { browser };
+    let browser = if agent.contains("AgenttyRemote/") {
+        "Agentty Remote"
+    } else if agent.contains("AgenttyDesktop/") {
+        // Another Agentty in remote mode.
+        "Agentty"
+    } else {
+        browser
+    };
     format!("{browser} · {system}")
 }
 
@@ -3363,6 +3370,7 @@ mod tests {
         assert_eq!(device_name("Mozilla/5.0 (Linux; Android 14) Chrome/130.0 Mobile Safari/537.36"), "Chrome · Android");
         assert_eq!(device_name("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AgenttyRemote/1.0"), "Agentty Remote · iPhone");
         assert_eq!(device_name(""), "Browser · ?");
+        assert_eq!(device_name("AgenttyDesktop/0.4.12 (Macintosh; Mac OS X)"), "Agentty · Mac");
     }
 
     #[test]
@@ -3375,5 +3383,61 @@ mod tests {
         assert_eq!(workspace_file_name("../x.txt"), None);
         let long = format!("{}.pdf", "가".repeat(200));
         assert!(workspace_file_name(&long).is_some_and(|n| n.len() <= 255));
+    }
+
+    /// The desktop's remote mode (`agentty_bridge::remote_client`) against this server: it gets in
+    /// with what the page sends, follows the stream and types, and nothing is relaxed for it.
+    #[test]
+    fn the_desktop_client_signs_in_follows_and_types() {
+        use agentty_bridge::remote_client::{Client, Error as ClientError, Input, Screen as ClientScreen};
+        let config = Config { owner: None, hosts: Vec::new(), https: false, secret: None, folders: None };
+        let hub = Hub::start(config.clone(), Some(auth::hash_for_tests("secret-password")), Listener::tcp().unwrap()).unwrap();
+        let host = format!("127.0.0.1:{}", port(&hub));
+        hub.set_config(Config { hosts: vec![host.clone()], ..config });
+        hub.publish(Vec::new(), vec![session(7)], Vec::new());
+        let client = Client::new(&format!("http://{host}"), None);
+        assert!(!client.me().unwrap().signed_in);
+        assert_eq!(client.input(&Input::Text { pane: 7, text: "x".into() }), Err(ClientError::SignedOut));
+        assert_eq!(client.login("wrong-password-here"), Err(ClientError::WrongPassword));
+        client.login("secret-password").unwrap();
+        assert!(client.me().unwrap().signed_in);
+        assert!(client.cookie().is_some_and(|c| c.starts_with("agentty_dev=")));
+        client.input(&Input::Text { pane: 7, text: "ls".into() }).unwrap();
+        assert!(matches!(hub.take_commands().as_slice(), [Command::Text { pane: 7, text }] if text == "ls"));
+        // The stream: the overview, then the watched screen, applied as the page applies it.
+        let publisher = hub.clone();
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                if publisher.watched().contains(&7) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let run = super::super::snapshot::Run { t: "hey".into(), f: None, b: None, s: 0 };
+            let screen =
+                Screen { cols: 4, rows: 1, history: 0, program_scrolls: false, cursor: None, fg: 1, bg: 0, lines: vec![vec![run]] };
+            publisher.publish_screen(7, screen);
+        });
+        let mut names = Vec::new();
+        let mut screen = ClientScreen::default();
+        client
+            .events(
+                Some(7),
+                |_closer| {},
+                |event| {
+                    if event.name == "screen" {
+                        assert_eq!(screen.apply(&event.data), Some(7));
+                    }
+                    names.push(event.name);
+                    names.len() < 2
+                },
+            )
+            .unwrap();
+        assert_eq!(names, ["sessions", "screen"]);
+        assert_eq!(screen.lines[0][0].t, "hey");
+        // Signed out from the Mac: the client hears it.
+        hub.sign_out_everywhere();
+        assert_eq!(client.input(&Input::Text { pane: 7, text: "x".into() }), Err(ClientError::SignedOut));
+        hub.shutdown();
     }
 }

@@ -77,6 +77,7 @@ mod plugin_workspace;
 mod plugins_page;
 mod processes;
 mod prompt_dialog;
+pub mod remote_mode;
 mod remote_page;
 mod remote_trouble;
 mod responsive;
@@ -620,6 +621,8 @@ pub struct Workbench {
     toast_seq: u64,
     /// Title last given to the native window (the Dock and Window menus list windows by it).
     native_title: String,
+    /// Remote mode: this window working in another Agentty (`remote_mode`).
+    remote_mode: remote_mode::RemoteMode,
     /// Spend and limit resets per agent, for the menu bar.
     account_usage: Vec<account_usage::AccountUsage>,
     /// The logins this window's new sessions run on, and whose sessions it lists.
@@ -1070,6 +1073,7 @@ impl Workbench {
             toast: None,
             toast_seq: 0,
             native_title: String::new(),
+            remote_mode: Default::default(),
             account_usage: Vec::new(),
             accounts: Default::default(),
             window_account_label: None,
@@ -1647,6 +1651,11 @@ impl Workbench {
 
     /// Files dropped at `position` (window coordinates): typed as paths into the pane under it.
     pub fn drop_files_at(&mut self, position: (f32, f32), paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        // In remote mode the local terminals aren't on screen: nothing dropped goes to them.
+        if self.remote_mode_active() {
+            self.remote_mode_drop(paths, window, cx);
+            return;
+        }
         let point = gpui::point(px(position.0), px(position.1));
         // The orchestration dialog takes them as files the team works from.
         if let Some(dialog) = &mut self.orchestrator_dialog {
@@ -3642,7 +3651,12 @@ pub static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Local orchestrations keep going while remote mode is in front.
         self.keep_orchestrations(cx);
+        // Remote mode shows the other Agentty alone, without this window's own workbench.
+        if self.remote_mode_active() {
+            return self.render_remote_mode(window, cx);
+        }
         let screen = self.screen_name();
         if self.screen_seen != Some(screen) {
             self.screen_seen = Some(screen);
@@ -4208,6 +4222,7 @@ impl Render for Workbench {
             .children(self.render_toast(cx))
             // Last, so the window's edges stay grabbable over panels and dialogs.
             .children(crate::platform::decorations::resize_edges(window))
+            .into_any_element()
     }
 }
 

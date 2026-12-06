@@ -3548,6 +3548,7 @@ impl Workbench {
             .when(has_tools && has_agent_menus, |d| d.child(rule()))
             .children(agent_menus)
             .when(has_tools || has_agent_menus, |d| d.child(rule()))
+            .children(self.render_remote_mode_chip(cx))
             .child(self.render_sleep_chip(cx))
             .children(self.render_mic_button(cx))
     }

@@ -511,6 +511,11 @@ impl Workbench {
                 remote::set_password(password.to_string(), cx, saved)
             }
             ("forget", _) if dev => remote::remove_password(cx),
+            // Remote mode: switch it, connect it to an address, sign in with a password.
+            ("mode", _) if dev => self.toggle_remote_mode(window, cx),
+            ("mode-connect" | "mode-password" | "mode-qr" | "mode-window" | "mode-snap", value) if dev => {
+                self.debug_remote_mode(argument.split(' ').next().unwrap_or(""), value, window, cx)
+            }
             // A test's own `tailscale` tools (`:` between them, `-` for the real ones, nothing for none).
             #[cfg(debug_assertions)]
             ("tool", paths) => {

@@ -910,6 +910,8 @@ fn main() {
                             }
                         });
                     }
+                    // A window of remote mode of its own.
+                    workbench::remote_mode::drop_on_window(dropped.window_number, &dropped.paths, cx);
                 }
             });
         })

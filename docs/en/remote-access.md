@@ -138,6 +138,24 @@ A workspace you left out of remote access, and any orchestration in it, doesn't 
 
 A conversation holds whatever your agents read and printed. Before it leaves your Mac, your home folder is shortened to `~`, and text that looks like a known kind of credential is masked. That catches common shapes, not everything, so treat it like the terminal: it is the same session.
 
+## Remote mode: this app working in another Agentty
+
+Another computer that runs Agentty can work in this one's workspaces too, in the app itself rather than a browser. Click **Remote mode** at the right of the status bar:
+
+- **On your Tailscale** lists your other devices (same Tailscale account) where Agentty answers with remote access on. Click one.
+- Or type its **address** (`machine.tailnet.ts.net`, the port is added), or give it the **QR code** shown on that Agentty's Remote access page: paste a screenshot or photo of it, drop the picture on the window, or choose the file.
+- Enter that Agentty's **web password**. The sign-in is kept in this computer's credential store, so next time remote mode goes straight back in; the password itself is never kept.
+
+The window then shows that Agentty's groups and workspaces in its sidebar order, with their colors, branches and how many terminals wait for an answer. Choose a workspace and its tabs show along the top; a split tab shows its panes side by side (up to three at once — the others are one click away above them). Each terminal is live: type into it as into a local one (input methods included), paste with ⌘V, scroll back with the wheel, and its size follows the window. Claude Code and Codex terminals, and chat workspaces, switch between **Chat** and **Terminal** at the top right of the pane. **+** opens a new tab with a terminal, Claude Code or Codex, and **×** on a tab (or ⌘W) closes it there — it can be reopened from that Agentty's closed tabs; a sleeping workspace shows **Wake up**.
+
+The status bar turns purple in remote mode, so it can't be mistaken for this computer's own window. It says it is remote mode, which Agentty it is connected to and whether the connection is live (green) or reconnecting (yellow), with the focused terminal's state. **Back to local** returns to this computer's own workspaces, which kept running meanwhile; the local status bar keeps showing which Agentty remote mode is connected to, and one click goes back. While local mode is in front, nothing is streamed, and the other Agentty's terminals go back to their own size.
+
+While remote mode is in front, a terminal of this computer that asks for an answer still shows its banner, marked **This computer**; clicking it (or its notification) goes back to local mode at that terminal.
+
+**Remote mode in a window of its own.** Clicking **Remote mode** asks whether to open it **In this window** or **In a new window**; **Settings → General → Remote mode opens** makes either the default. A remote window shows only the other Agentty, so it has no **Back to local**: this computer's windows stay as they are beside it, and closing the remote window disconnects.
+
+The password is only ever sent over https to a device of your own Tailscale account, the same checks as the web page apply, and that Agentty lists this computer as **Agentty · Mac** under **Signed-in devices**. The unlink button beside the server's name disconnects.
+
 ## Hiding the feature
 
 Don't use remote access at all? Turn off **Settings → General → Remote access feature** (on by default), or press **Disable remote access** on the Remote access page. Its icon leaves the side menu and remote access turns off. Turn the setting back on to bring it back.
