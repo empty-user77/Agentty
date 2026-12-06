@@ -17,6 +17,85 @@ pub struct PullRequest {
     pub state: String,
     pub title: String,
     pub url: String,
+    /// What stands between an open pull request and its merge, worst first; `None` when nothing
+    /// was asked about (a list of pull requests) or nothing is known.
+    #[serde(default)]
+    pub needs: Option<Needs>,
+}
+
+/// What an open pull request waits for, the most pressing thing only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Needs {
+    /// A check failed (or was cancelled, timed out, asks for an action).
+    ChecksFailing,
+    /// The branch cannot be merged as it is.
+    Conflicts,
+    /// A reviewer asked for changes.
+    ChangesRequested,
+    /// Checks are still running or queued.
+    ChecksRunning,
+    /// A review is required and not given yet.
+    Review,
+    /// Checks passed (or there are none), no conflicts, nothing asked: it can be merged.
+    Nothing,
+}
+
+/// One entry of `statusCheckRollup`: a check run (`status` + `conclusion`) or a commit status (`state`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Check {
+    status: String,
+    conclusion: String,
+    state: String,
+}
+
+/// What `gh pr view --json …` prints, before it is boiled down.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Viewed {
+    number: u64,
+    state: String,
+    title: String,
+    url: String,
+    #[serde(default)]
+    status_check_rollup: Option<Vec<Check>>,
+    #[serde(default)]
+    review_decision: Option<String>,
+    #[serde(default)]
+    mergeable: Option<String>,
+}
+
+impl Viewed {
+    fn needs(&self) -> Option<Needs> {
+        if !self.state.eq_ignore_ascii_case("OPEN") {
+            return None;
+        }
+        // Nothing of the three was in the answer: an older `gh`, or a list entry.
+        if self.status_check_rollup.is_none() && self.review_decision.is_none() && self.mergeable.is_none() {
+            return None;
+        }
+        let checks = self.status_check_rollup.as_deref().unwrap_or_default();
+        let failed = |c: &Check| {
+            matches!(c.conclusion.as_str(), "FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
+                || matches!(c.state.as_str(), "FAILURE" | "ERROR")
+        };
+        let running = |c: &Check| (!c.status.is_empty() && c.status != "COMPLETED") || matches!(c.state.as_str(), "PENDING" | "EXPECTED");
+        let review = self.review_decision.as_deref().unwrap_or_default();
+        Some(if checks.iter().any(failed) {
+            Needs::ChecksFailing
+        } else if self.mergeable.as_deref() == Some("CONFLICTING") {
+            Needs::Conflicts
+        } else if review == "CHANGES_REQUESTED" {
+            Needs::ChangesRequested
+        } else if checks.iter().any(running) {
+            Needs::ChecksRunning
+        } else if review == "REVIEW_REQUIRED" {
+            Needs::Review
+        } else {
+            Needs::Nothing
+        })
+    }
 }
 
 impl PullRequest {
@@ -38,7 +117,7 @@ pub fn pull_request(repo: &Path, branch: &str) -> Option<PullRequest> {
     }
     let output = gh_command()
         .current_dir(repo)
-        .args(["pr", "view", branch, "--json", "number,state,title,url"])
+        .args(["pr", "view", branch, "--json", "number,state,title,url,statusCheckRollup,reviewDecision,mergeable"])
         .stdin(Stdio::null())
         .output()
         .ok()?;
@@ -79,7 +158,9 @@ pub fn pull_requests(repo: &Path) -> Option<Vec<BranchPullRequest>> {
 }
 
 fn parse(json: &str) -> Option<PullRequest> {
-    serde_json::from_str(json).ok()
+    let viewed: Viewed = serde_json::from_str(json).ok()?;
+    let needs = viewed.needs();
+    Some(PullRequest { number: viewed.number, state: viewed.state, title: viewed.title, url: viewed.url, needs })
 }
 
 #[cfg(test)]
@@ -95,6 +176,34 @@ mod tests {
         assert!(!pr.is_merged());
         assert_eq!(pr.url, "https://github.com/o/r/pull/262");
         assert!(parse("no pull requests found").is_none());
+    }
+
+    /// What an open pull request waits for is the worst of what `gh` reports.
+    #[test]
+    fn an_open_pull_request_says_what_it_waits_for() {
+        let pr = |rest: &str| parse(&format!(r#"{{"number":1,"state":"OPEN","title":"t","url":"u"{rest}}}"#)).unwrap().needs;
+        assert_eq!(pr(""), None);
+        assert_eq!(pr(r#","statusCheckRollup":[],"reviewDecision":"","mergeable":"MERGEABLE""#), Some(Needs::Nothing));
+        let passed = r#"{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}"#;
+        let skipped = r#"{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SKIPPED"}"#;
+        let failed = r#"{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"}"#;
+        let queued = r#"{"__typename":"CheckRun","status":"QUEUED","conclusion":""}"#;
+        let status_pending = r#"{"__typename":"StatusContext","state":"PENDING"}"#;
+        let status_error = r#"{"__typename":"StatusContext","state":"ERROR"}"#;
+        let with = |checks: &[&str], review: &str, mergeable: &str| {
+            pr(&format!(r#","statusCheckRollup":[{}],"reviewDecision":"{review}","mergeable":"{mergeable}""#, checks.join(",")))
+        };
+        assert_eq!(with(&[passed, skipped], "APPROVED", "MERGEABLE"), Some(Needs::Nothing));
+        assert_eq!(with(&[passed, queued], "", "MERGEABLE"), Some(Needs::ChecksRunning));
+        assert_eq!(with(&[status_pending], "", "UNKNOWN"), Some(Needs::ChecksRunning));
+        assert_eq!(with(&[passed, queued, failed], "", "MERGEABLE"), Some(Needs::ChecksFailing));
+        assert_eq!(with(&[status_error], "", "MERGEABLE"), Some(Needs::ChecksFailing));
+        assert_eq!(with(&[passed], "", "CONFLICTING"), Some(Needs::Conflicts));
+        assert_eq!(with(&[queued], "CHANGES_REQUESTED", "MERGEABLE"), Some(Needs::ChangesRequested));
+        assert_eq!(with(&[passed], "REVIEW_REQUIRED", "MERGEABLE"), Some(Needs::Review));
+        // Merged or closed: nothing to wait for.
+        let merged = r#"{"number":1,"state":"MERGED","title":"t","url":"u","statusCheckRollup":[],"mergeable":"UNKNOWN"}"#;
+        assert_eq!(parse(merged).unwrap().needs, None);
     }
 
     #[test]

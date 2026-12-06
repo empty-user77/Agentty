@@ -5,7 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- An open pull request on a workspace card says what it waits for: failing or running checks, conflicts, changes
+  requested, a review, or that it is ready to merge.
+
 ### Fixed
+- A pane follows its agent to another folder inside the session (a `cd` into a working tree, for example): the
+  folder, the branch, the card's pull request and the files panel showed the folder the agent was started in.
 - Menus opened near an edge of the window stay inside it: a group's menu at the bottom of the sidebar, a text
   field's right-click menu, the status bar's menus, the account menu, the new-tab menu, the sync and notification
   panels, the Git page's repository and branch menus, and the browser's device list.
