@@ -512,6 +512,47 @@ pub fn issue_certificate(domain: &str) -> Result<(), String> {
     Err(redact(line).chars().take(200).collect())
 }
 
+/// Another device of this machine's own Tailscale account: where remote mode may connect to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer {
+    /// `machine.tailnet.ts.net`, without the trailing dot.
+    pub dns_name: String,
+    /// Its machine name (`studio`).
+    pub name: String,
+    pub os: String,
+    pub online: bool,
+}
+
+/// The other devices of this machine's account, from `tailscale status --json`; empty when
+/// Tailscale can't tell.
+pub fn own_peers() -> Vec<Peer> {
+    run(&["status", "--json"], Duration::from_secs(6)).map(|output| parse_peers(&output.out)).unwrap_or_default()
+}
+
+/// Peers owned by the same user as `Self`: someone else's device on a shared tailnet is never one
+/// to send the web password to.
+pub fn parse_peers(json: &str) -> Vec<Peer> {
+    let Some(Ok(value)) = json.find('{').map(|at| serde_json::from_str::<Value>(&json[at..])) else { return Vec::new() };
+    let Some(me) = value["Self"]["UserID"].as_u64() else { return Vec::new() };
+    let mut peers: Vec<Peer> = value["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .filter(|peer| peer["UserID"].as_u64() == Some(me))
+        .filter_map(|peer| {
+            let dns_name = peer["DNSName"].as_str()?.trim_end_matches('.').to_ascii_lowercase();
+            (!dns_name.is_empty()).then(|| Peer {
+                name: peer["HostName"].as_str().filter(|n| !n.is_empty()).unwrap_or(dns_name.split('.').next().unwrap_or("")).to_string(),
+                os: peer["OS"].as_str().unwrap_or("").to_string(),
+                online: peer["Online"].as_bool().unwrap_or(false),
+                dns_name,
+            })
+        })
+        .collect();
+    peers.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    peers
+}
+
 /// A device on the tailnet, as `tailscale whois` describes it.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Device {
@@ -1063,6 +1104,22 @@ pub fn port_in_use(json: &str, port: u16) -> Result<bool, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peers_are_only_this_accounts_devices() {
+        let json = r#"{
+            "Self": { "DNSName": "mac.tail1234.ts.net.", "UserID": 42 },
+            "Peer": {
+                "k1": { "DNSName": "studio.tail1234.ts.net.", "HostName": "Studio", "OS": "macOS", "UserID": 42, "Online": true },
+                "k2": { "DNSName": "shared.tail1234.ts.net.", "HostName": "theirs", "OS": "macOS", "UserID": 7, "Online": true },
+                "k3": { "DNSName": "air.tail1234.ts.net.", "HostName": "Air", "OS": "macOS", "UserID": 42, "Online": false }
+            }
+        }"#;
+        let peers = parse_peers(json);
+        let names: Vec<&str> = peers.iter().map(|p| p.dns_name.as_str()).collect();
+        assert_eq!(names, ["studio.tail1234.ts.net", "air.tail1234.ts.net"], "online first; another user's device never");
+        assert!(parse_peers("not json").is_empty());
+    }
 
     #[test]
     fn reads_status() {

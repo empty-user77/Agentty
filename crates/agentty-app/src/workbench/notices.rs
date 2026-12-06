@@ -143,6 +143,8 @@ impl Workbench {
     pub(super) fn jump_to_pane_id(&mut self, pane_id: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.all_panes().into_iter().find(|p| p.read(cx).pane_id == pane_id) else { return false };
         let Some((w, tab)) = self.locate(&pane) else { return false };
+        // A local terminal asked for (a notification, the waiting banner): local mode comes back.
+        self.leave_remote_mode(window, cx);
         self.activate_workspace(w, window, cx);
         let ws = &mut self.workspaces[w];
         ws.active_tab = tab;
@@ -478,13 +480,27 @@ impl Workbench {
                                     .gap_1p5()
                                     .t_small()
                                     .text_color(hex(Chrome::MUTED))
+                                    // In remote mode the banner is this computer's own: said so.
+                                    .when(self.remote_mode_active(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1()
+                                                .rounded_sm()
+                                                .bg(hex(Chrome::SELECTED))
+                                                .text_color(hex(Chrome::BRIGHT))
+                                                .child(t(cx, "remote_mode.local_tag")),
+                                        )
+                                    })
                                     .child(div().font_weight(FontWeight::MEDIUM).text_color(hex(Chrome::FAVORITE)).child(label))
                                     .child(div().flex_1().truncate().child(first.who.clone())),
                             )
                             .children(first.what.clone().map(|what| {
                                 div().t_body().text_color(hex(Chrome::BRIGHT)).line_clamp(2).child(what.clone()).copyable(what)
                             }))
-                            .child(div().t_small().text_color(hex(Chrome::MUTED)).child(if more > 0 {
+                            .child(div().t_small().text_color(hex(Chrome::MUTED)).child(if self.remote_mode_active() {
+                                t(cx, "remote_mode.go_local").to_string()
+                            } else if more > 0 {
                                 tf(cx, "waiting.go_more", &[("n", &more.to_string())])
                             } else {
                                 t(cx, "waiting.go").to_string()

@@ -43,6 +43,7 @@ pub mod plugins;
 pub mod pricing;
 pub mod process;
 pub mod protobuf;
+pub mod remote_client;
 pub mod run_configs;
 pub mod search;
 pub mod secret_store;

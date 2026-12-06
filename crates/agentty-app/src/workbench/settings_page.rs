@@ -1747,7 +1747,27 @@ impl Workbench {
                                 let on = !crate::settings::settings(cx).remote.feature;
                                 crate::remote::set_feature(on, cx);
                             }),
-                        )),
+                        ))
+                        // Where remote mode opens: asked each time, this window, or a window of its own.
+                        .when(prefs.remote.feature, |d| {
+                            use crate::settings::RemoteModeWindow;
+                            let current = prefs.remote.mode_window;
+                            let choice = |id: &'static str, key: &'static str, value: RemoteModeWindow| {
+                                crate::ui::chip(id, t(cx, key), current == value, move |_, _, cx| {
+                                    crate::settings::update_settings(cx, |s| s.remote.mode_window = value);
+                                })
+                            };
+                            d.child(row_with_hint(
+                                t(cx, "settings.remote_mode_window"),
+                                t(cx, "settings.remote_mode_window_hint"),
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(choice("remote-mode-window-ask", "settings.remote_mode_window_ask", RemoteModeWindow::Ask))
+                                    .child(choice("remote-mode-window-same", "remote_mode.open_here", RemoteModeWindow::Same))
+                                    .child(choice("remote-mode-window-new", "remote_mode.open_new", RemoteModeWindow::New)),
+                            ))
+                        }),
                 )
                 .child(
                     section(t(cx, "settings.group.workspaces"))

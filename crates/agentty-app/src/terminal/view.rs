@@ -723,6 +723,16 @@ impl TerminalView {
     /// resize (zsh would otherwise leave a stray `%` line behind).
     fn spawn(&mut self, grid: GridSize, cx: &mut Context<Self>) {
         self.spawned = true;
+        // The remote page asked for a size before there was a process to give it to (a tab it
+        // just opened, started here out of sight): the terminal starts at that size, and has the
+        // one it would have had to go back to.
+        let grid = match self.remote_size {
+            Some((columns, lines)) => {
+                self.own_grid.get_or_insert(grid);
+                GridSize { columns, lines, ..grid }
+            }
+            None => grid,
+        };
         let socket = cx.try_global::<SignalSocket>().map(|s| s.address.clone());
         let options =
             SpawnOptions { spec: &self.spec, pane_id: self.pane_id, signal_socket: socket.as_deref(), scrollback: settings(cx).scrollback };

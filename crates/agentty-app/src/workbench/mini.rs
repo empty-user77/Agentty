@@ -707,6 +707,7 @@ impl Workbench {
             }
             TrayAction::Answer { pane, ask, allow } => self.answer_request(pane, ask, allow, window, cx),
             TrayAction::FocusPlugin { plugin, instance } => {
+                self.leave_remote_mode(window, cx);
                 window.activate_window();
                 cx.activate(true);
                 self.focus_plugin_instance(&plugin, &instance, window, cx);
