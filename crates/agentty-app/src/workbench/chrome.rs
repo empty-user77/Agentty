@@ -1467,7 +1467,12 @@ impl Workbench {
                 let color = if pr.is_merged() {
                     Chrome::PURPLE
                 } else if pr.is_open() {
-                    Chrome::GREEN
+                    use agentty_bridge::github::Needs;
+                    match pr.needs {
+                        Some(Needs::ChecksFailing | Needs::Conflicts | Needs::ChangesRequested) => Chrome::ERROR,
+                        Some(Needs::ChecksRunning | Needs::Review) => Chrome::ORANGE,
+                        Some(Needs::Nothing) | None => Chrome::GREEN,
+                    }
                 } else {
                     Chrome::MUTED
                 };
@@ -1710,7 +1715,19 @@ impl Workbench {
                 let (label, state_color) = if pr.is_merged() {
                     (tf(cx, "pr.merged", &[("n", &pr.number.to_string())]), Chrome::PURPLE)
                 } else if pr.is_open() {
-                    (tf(cx, "pr.open", &[("n", &pr.number.to_string())]), Chrome::GREEN)
+                    // What it waits for, in the words and in the colour: red needs the user,
+                    // orange is under way, green can be merged.
+                    use agentty_bridge::github::Needs;
+                    let n = pr.number.to_string();
+                    match pr.needs {
+                        Some(Needs::ChecksFailing) => (tf(cx, "pr.checks_failing", &[("n", &n)]), Chrome::ERROR),
+                        Some(Needs::Conflicts) => (tf(cx, "pr.conflicts", &[("n", &n)]), Chrome::ERROR),
+                        Some(Needs::ChangesRequested) => (tf(cx, "pr.changes_requested", &[("n", &n)]), Chrome::ERROR),
+                        Some(Needs::ChecksRunning) => (tf(cx, "pr.checks_running", &[("n", &n)]), Chrome::ORANGE),
+                        Some(Needs::Review) => (tf(cx, "pr.review", &[("n", &n)]), Chrome::ORANGE),
+                        Some(Needs::Nothing) => (tf(cx, "pr.ready", &[("n", &n)]), Chrome::GREEN),
+                        None => (tf(cx, "pr.open", &[("n", &n)]), Chrome::GREEN),
+                    }
                 } else {
                     (tf(cx, "pr.closed", &[("n", &pr.number.to_string())]), Chrome::MUTED)
                 };
