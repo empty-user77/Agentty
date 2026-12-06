@@ -971,7 +971,7 @@ fn main() {
                             // Every window applies it; only the one holding the pane has it.
                             agent_signal::SocketMessage::Signal(signal) => {
                                 for window in windows {
-                                    let _ = window.update(cx, |workbench, _, cx| workbench.apply_signal(signal.clone(), cx));
+                                    let _ = window.update(cx, |workbench, _, cx| workbench.apply_signal((*signal).clone(), cx));
                                 }
                             }
                             agent_signal::SocketMessage::Browser(request) => {

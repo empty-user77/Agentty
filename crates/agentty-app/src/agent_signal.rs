@@ -176,7 +176,8 @@ pub enum SignalKind {
 /// A message received on the Agentty socket.
 #[derive(Debug, Clone)]
 pub enum SocketMessage {
-    Signal(AgentSignal),
+    /// Boxed: a signal with all its hook fields is far larger than any other message.
+    Signal(Box<AgentSignal>),
     /// `browser\t{"pane":…,"command":…,"args":[…]}` from `agentty browser`; answered on `reply`.
     Browser(BrowserRequest),
     /// `worktree\t{"cwd":…,"label":…}` from `agentty worktree-for` (an agent typed into a shell);
@@ -240,6 +241,10 @@ pub struct SignalDetail {
     pub plan: Option<Box<crate::session_plan::PlanEvent>>,
     /// A cron job or loop wake-up the agent just scheduled or cancelled (Claude Code).
     pub schedule: Option<Box<crate::agent_schedule::ScheduleEvent>>,
+    /// The folder the session works in now, as the agent says (the hooks' `cwd`). An agent that
+    /// changes folder inside its session (a `cd` in a command, into a working tree it made) keeps
+    /// its process where it was started, so this is the only place the move shows.
+    pub cwd: Option<Box<std::path::Path>>,
 }
 
 /// A file an agent's tool is about to change (or just changed).
@@ -525,8 +530,19 @@ pub fn parse_line(line: &str) -> Option<AgentSignal> {
             &payload,
         )
         .map(Box::new),
+        cwd: session_cwd(&payload).map(Into::into),
     };
     Some(AgentSignal { pane_id, kind, message, detail })
+}
+
+/// The folder a hook says its session works in: an absolute path of a sane length, and not a
+/// subagent's (one may work in a tree of its own while the session stays where it is).
+fn session_cwd(payload: &serde_json::Value) -> Option<std::path::PathBuf> {
+    if payload["agent_id"].as_str().is_some_and(|id| !id.is_empty()) {
+        return None;
+    }
+    let cwd = payload["cwd"].as_str().filter(|cwd| !cwd.is_empty() && cwd.len() <= 4096)?;
+    Some(std::path::PathBuf::from(cwd)).filter(|cwd| cwd.is_absolute())
 }
 
 /// The file an editing tool works on, and a line of the text it replaces. Only an absolute path:
@@ -841,7 +857,7 @@ fn serve(stream: Stream, caller: Caller, debug: bool, tx: UnboundedSender<Socket
                     let kind = line.split('\t').nth(1).unwrap_or("");
                     eprintln!("signal: {kind} pane={pane:?} bytes={}", line.len());
                 }
-                signal.filter(|_| heard).map(SocketMessage::Signal)
+                signal.filter(|_| heard).map(|signal| SocketMessage::Signal(Box::new(signal)))
             }
         };
         if let Some(message) = message {
@@ -1117,6 +1133,17 @@ mod tests {
         assert!(parse_tasks_ctl(&serde_json::json!({ "action": "result", "to": "API" })).is_ok());
         assert!(parse_tasks_ctl(&serde_json::json!({ "action": "send", "to": "API" })).is_err());
         assert!(parse_tasks_ctl(&serde_json::json!({ "action": "rm" })).is_err());
+    }
+
+    /// The folder a session moved to comes with its hooks; a subagent's folder is its own business.
+    #[test]
+    fn a_hook_says_where_the_session_works() {
+        let at = |payload: &str| parse_line(&format!("7\tworking\t{payload}")).unwrap().detail.cwd;
+        assert_eq!(at(r#"{"cwd":"/work/app-feature"}"#).as_deref(), Some(std::path::Path::new("/work/app-feature")));
+        assert_eq!(at(r#"{"cwd":"/work/app-feature","agent_id":"a1"}"#), None);
+        assert_eq!(at(r#"{"cwd":"app-feature"}"#), None);
+        assert_eq!(at(r#"{"cwd":""}"#), None);
+        assert_eq!(at(r#"{"tool_name":"Bash"}"#), None);
     }
 
     #[test]

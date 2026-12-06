@@ -505,6 +505,9 @@ pub struct TerminalView {
     /// When anything last happened in this pane (output from an agent turn, input, status).
     pub last_activity_ms: u64,
     pub live_cwd: Option<PathBuf>,
+    /// Where the agent in this pane says it works (its hooks' `cwd`), while that agent runs: it
+    /// goes before the folder of its process, which stays where the agent was started.
+    agent_cwd: Option<PathBuf>,
     pub git_branch: Option<String>,
     /// The size the remote page asked for while it shows this terminal (columns, lines); the
     /// pane's own size again once it lets go.
@@ -679,6 +682,7 @@ impl TerminalView {
             subagent_files: (0, 0),
             last_activity_ms: crate::ui::now_ms(),
             live_cwd: None,
+            agent_cwd: None,
             git_branch: None,
             remote_size: None,
             own_grid: None,
@@ -782,7 +786,8 @@ impl TerminalView {
         }
         let (tty_fd, child_pid) = (backend.tty_fd, backend.child_pid);
         let known_cwd = self.live_cwd.clone();
-        let task = cx.background_spawn(async move { ProbeSample::take(tty_fd, child_pid, known_cwd.as_deref()) });
+        let agent_cwd = self.agent_cwd.clone();
+        let task = cx.background_spawn(async move { ProbeSample::take(tty_fd, child_pid, known_cwd.as_deref(), agent_cwd.as_deref()) });
         self.probe_sample = Some(cx.spawn(async move |this, cx| {
             let sample = task.await;
             let _ = this.update(cx, |view, cx| {
@@ -856,6 +861,11 @@ impl TerminalView {
         }
         self.live_agent = live_agent;
         self.live_tool = live_tool;
+        // The agent that said where it works is gone (it quit, or another one started): the next
+        // one says so itself, and a shell is where its process is.
+        if self.live_tool_pid != live.map(|(_, pid)| pid) {
+            self.agent_cwd = None;
+        }
         self.live_tool_pid = live.map(|(_, pid)| pid);
         // The folder the pane was in is gone (its worktree cleaned up) and nothing reports a new one
         // yet: stop showing that tree and its branch; the pane is shown in the project folder. The
@@ -1739,6 +1749,10 @@ impl TerminalView {
             return;
         }
         self.last_activity_ms = crate::ui::now_ms();
+        // Where the session works now; the next probe (within a second) shows it, with its branch.
+        if detail.cwd.is_some() && detail.cwd.as_deref() != self.agent_cwd.as_deref() {
+            self.agent_cwd = detail.cwd.as_deref().map(Path::to_path_buf);
+        }
         if let Some(session) = detail.session.clone() {
             if self.hook_session.as_ref() != Some(&session) {
                 // The agent said which session it is: the next probe reads that transcript. The
@@ -3899,12 +3913,18 @@ struct ProbeSample {
 }
 
 impl ProbeSample {
-    fn take(tty_fd: crate::procinfo::TtyFd, child_pid: u32, known_cwd: Option<&Path>) -> Self {
+    fn take(tty_fd: crate::procinfo::TtyFd, child_pid: u32, known_cwd: Option<&Path>, agent_cwd: Option<&Path>) -> Self {
         let live = crate::procinfo::foreground_tool(tty_fd, child_pid);
         // ConPTY has no foreground process group (Windows): the agent's own process stands in.
         let foreground = crate::procinfo::foreground_pid(tty_fd).or(live.map(|(_, pid)| pid)).unwrap_or(child_pid);
         // A folder removed under the process (Linux reports it as `… (deleted)`) is no place to show.
-        let cwd = crate::procinfo::cwd_of(foreground)
+        // Where a running agent says it works goes first: its process stays in the folder it was
+        // started in when the session moves (a `cd` in one of its commands). A folder it named
+        // that is gone since (a working tree it removed) is passed over for where its process is.
+        let cwd = agent_cwd
+            .filter(|dir| live.is_some() && dir.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| crate::procinfo::cwd_of(foreground))
             .or_else(|| crate::procinfo::cwd_of(child_pid))
             .filter(|dir| dir.is_absolute() && dir.is_dir());
         let place = cwd
