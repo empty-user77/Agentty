@@ -5,7 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-06
+
 ### Added
+- Remote mode: work in another Agentty from this app. It connects to a computer on the same Tailscale account
+  that has Remote access on and shows its groups, workspaces, tabs, split panes, live terminals and chats, in
+  this window (switching with local mode) or in a window of its own. Connect to an Agentty found on the account,
+  by address, or with a picture of the QR code on that computer's Remote access page. **Settings → Remote mode
+  opens** chooses the window.
 - An open pull request on a workspace card says what it waits for: failing or running checks, conflicts, changes
   requested, a review, or that it is ready to merge.
 
