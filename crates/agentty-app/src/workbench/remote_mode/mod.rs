@@ -170,10 +170,9 @@ impl Workbench {
     }
 
     /// The local status bar's way into remote mode, saying which server it is connected to.
+    /// There whether or not this computer's own remote access is in use: connecting to another
+    /// Agentty needs nothing served from here.
     pub(super) fn render_remote_mode_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !settings(cx).remote.feature {
-            return None;
-        }
         let link = self.remote_mode.view.as_ref().map(|v| v.read(cx).link()).or_else(|| window::link(cx));
         let connected = link.and_then(|link| match link {
             Link::Live(name) | Link::Offline(name) => Some(name),

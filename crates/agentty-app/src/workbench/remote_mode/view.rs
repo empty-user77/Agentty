@@ -4,24 +4,52 @@
 use super::chat::RemoteChat;
 use super::link::{self, Found, Inputs, Msg, Refusal, Stream, Target};
 use super::terminal::RemoteTerminal;
-use agentty_bridge::remote_client::{Client, Error, Overview, Session as RemoteSession, Tab, Workspace};
+use agentty_bridge::remote_client::{Client, Error, Layout, Overview, Session as RemoteSession, Tab, Workspace};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt;
-use gpui::{div, prelude::*, px, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent, Pixels,
+    Point, SharedString, Window,
+};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::i18n::{t, tf};
-use crate::settings::{settings, update_settings, RemoteServer};
+use crate::remote::tailscale;
+use crate::settings::{settings, update_settings, RemoteModeList, RemoteServer};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{hex, hex_alpha, Chrome};
 use crate::ui::TypeScale;
 
-/// Panes of a split tab shown side by side at most: the server gives one sign-in four live
-/// streams, and the overview needs none of its own while a pane streams.
-const MAX_SHOWN_PANES: usize = 3;
-const SIDEBAR_WIDTH: f32 = 248.;
+/// Panes of a split tab shown at once at most. Each takes one of the live streams the server
+/// gives a sign-in (the overview needs none of its own while a pane streams), and two are left
+/// free for the moment one pane takes another's place. A server from before it said how many
+/// gives four.
+const MAX_SHOWN_PANES: usize = 6;
+
+fn max_shown(overview: &Overview) -> usize {
+    match overview.streams {
+        0 => 3,
+        streams => streams.saturating_sub(2).clamp(2, MAX_SHOWN_PANES),
+    }
+}
+
+/// The workspace list, dragged by its edge: never narrower than its names need, never so wide
+/// that the terminals lose their room.
+const MIN_SIDEBAR: f32 = 180.;
+const MAX_SIDEBAR: f32 = 520.;
+const MIN_TERMINALS: f32 = 420.;
+/// The least of a split one of its parts keeps while a divider is dragged.
+const MIN_SHARE: f32 = 0.1;
+/// How often Tailscale is looked at again while the connect page waits for it.
+const TAILSCALE_LOOK: Duration = Duration::from_secs(4);
+/// A click on a menu's button right after the click that closed the menu is that same click.
+const REOPEN_GUARD: Duration = Duration::from_millis(250);
+const DEFAULT_BRANCHES: [&str; 2] = ["main", "master"];
 /// Servers remembered on the connect page.
 const MAX_SAVED: usize = 8;
 
@@ -58,6 +86,40 @@ pub struct RemoteView {
     /// Bumped by every check, resume and sign-in: only the newest one's answer is taken.
     attempt: u64,
     error: Option<String>,
+    /// Tailscale on this computer, as the last search found it: the connect page says what is
+    /// missing when it can't be used.
+    tailscale: Option<tailscale::Status>,
+    /// Bumped by every search: an older one's answer, and its looking again, are dropped.
+    searching: u64,
+    /// How wide the workspace list is.
+    sidebar_width: f32,
+    /// An edge being dragged.
+    drag: Option<Drag>,
+    /// The workspace list's options menu.
+    options_open: bool,
+    /// The menu a click outside just closed, and when.
+    dismissed: Option<(&'static str, Instant)>,
+}
+
+/// What a drag on an edge changes.
+enum Drag {
+    Sidebar,
+    /// The divider after part `index` of the split holding the panes `key`, laid out in `bounds`.
+    Split {
+        key: Vec<u64>,
+        index: usize,
+        down: bool,
+        bounds: Rc<Cell<Bounds<Pixels>>>,
+    },
+}
+
+/// Where what the new-terminal menu starts goes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum LaunchTo {
+    #[default]
+    Tab,
+    Right,
+    Down,
 }
 
 struct Session {
@@ -81,6 +143,12 @@ struct Session {
     /// Agent panes switched to their conversation.
     as_chat: HashSet<u64>,
     new_tab_menu: bool,
+    launch_to: LaunchTo,
+    /// A split was asked for in the tab that had these panes: the one that comes takes the keys.
+    await_split: Option<HashSet<u64>>,
+    /// The shares of a split's parts as dragged here, by the panes it holds. The other computer's
+    /// own layout stays as it is.
+    split_sizes: HashMap<Vec<u64>, Vec<f32>>,
     /// What a workspace action answered, when it failed.
     notice: Option<String>,
 }
@@ -146,6 +214,12 @@ impl RemoteView {
             busy: false,
             attempt: 0,
             error: None,
+            tailscale: None,
+            searching: 0,
+            sidebar_width: settings(cx).remote.mode_sidebar_width,
+            drag: None,
+            options_open: false,
+            dismissed: None,
         };
         view.search(cx);
         // The server used last, when its sign-in is still good: straight back in.
@@ -184,7 +258,12 @@ impl RemoteView {
         self.sync_streams(cx);
         if shown {
             self.focus_front(window, cx);
+            // The connect page was waiting for Tailscale when it went out of sight.
+            if self.session.is_none() && self.tailscale.as_ref().is_some_and(|status| !usable(status)) {
+                self.look(cx);
+            }
         }
+        self.drag = None;
         cx.notify();
     }
 
@@ -210,19 +289,52 @@ impl RemoteView {
     // Connecting
     // -----------------------------------------------------------------------------------------
 
-    /// Looks for Agenttys on the account's other devices.
+    /// Looks at Tailscale here and, when it can be used, for Agenttys on the account's other
+    /// devices. While Tailscale can't be used and the connect page shows, it looks again by
+    /// itself, so nothing has to be pressed once Tailscale is put right.
     fn search(&mut self, cx: &mut Context<Self>) {
         self.found = None;
+        self.look(cx);
+        cx.notify();
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        self.searching += 1;
+        let searching = self.searching;
         cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async { link::discover() }).await;
+            let (status, found) = cx
+                .background_executor()
+                .spawn(async {
+                    let status = tailscale::status();
+                    let found = if usable(&status) { link::discover() } else { Vec::new() };
+                    (status, found)
+                })
+                .await;
+            let waiting = this
+                .update(cx, |view, cx| {
+                    if view.searching != searching {
+                        return false;
+                    }
+                    let waiting = !usable(&status);
+                    view.tailscale = Some(status);
+                    view.found = Some(found);
+                    cx.notify();
+                    waiting
+                })
+                .unwrap_or(false);
+            if !waiting {
+                return;
+            }
+            cx.background_executor().timer(TAILSCALE_LOOK).await;
             this.update(cx, |view, cx| {
-                view.found = Some(found);
-                cx.notify();
+                // Only while the page that says so is on screen; coming back to it looks anew.
+                if view.searching == searching && view.session.is_none() && view.shown {
+                    view.look(cx);
+                }
             })
             .ok();
         })
         .detach();
-        cx.notify();
     }
 
     /// An address typed, chosen or read from a QR code: checked to be one of this account's devices
@@ -416,6 +528,9 @@ impl RemoteView {
             as_terminal: HashSet::new(),
             as_chat: HashSet::new(),
             new_tab_menu: false,
+            launch_to: LaunchTo::default(),
+            await_split: None,
+            split_sizes: HashMap::new(),
             notice: None,
         });
         self.sync_streams(cx);
@@ -512,6 +627,14 @@ impl RemoteView {
                 || self.focus.contains_focused(window, cx)
                 || session.terminals.values().any(|terminal| terminal.read(cx).focus_handle(cx).is_focused(window))
                 || std::mem::take(&mut self.closing);
+            // The half a split asked for here just came: it is the one to type in.
+            if let Some(asked) = session.await_split.as_ref() {
+                let new = current_tab(session).and_then(|tab| tab.panes.iter().copied().find(|pane| !asked.contains(pane)));
+                if let Some(new) = new {
+                    session.focused = Some(new);
+                    session.await_split = None;
+                }
+            }
             self.settle(cx);
             self.sync_streams(cx);
             // The pane in front changed under the keyboard (a tab opened here, a workspace woken,
@@ -538,6 +661,7 @@ impl RemoteView {
         let live: HashSet<u64> = session.overview.sessions.iter().map(|s| s.pane).collect();
         session.as_terminal.retain(|pane| live.contains(pane));
         session.as_chat.retain(|pane| live.contains(pane));
+        session.split_sizes.retain(|panes, _| panes.iter().all(|pane| live.contains(pane)));
         let shown = shown_panes(session);
         if !session.focused.is_some_and(|pane| shown.contains(&pane)) {
             let tab = current_tab(session);
@@ -593,6 +717,7 @@ impl RemoteView {
         let Some(session) = self.session.as_mut() else { return };
         session.workspace = Some(id);
         session.focused = None;
+        session.await_split = None;
         session.new_tab_menu = false;
         session.notice = None;
         self.settle(cx);
@@ -606,6 +731,7 @@ impl RemoteView {
         let Some(id) = session.workspace else { return };
         session.tabs.insert(id, index);
         session.focused = None;
+        session.await_split = None;
         self.settle(cx);
         self.sync_streams(cx);
         self.focus_front(window, cx);
@@ -638,16 +764,26 @@ impl RemoteView {
         cx.notify();
     }
 
-    /// `wake`, `new` (with `tool`) or `close` (with `pane`) for a workspace there.
+    /// `wake`, `new` (with `tool`), `split` (with `pane`, `tool`, `down`) or `close` (with `pane`)
+    /// for a workspace there.
     fn workspace_action(&mut self, body: serde_json::Value, cx: &mut Context<Self>) {
         let Some(session) = self.session.as_mut() else { return };
         session.new_tab_menu = false;
         let client = session.client.clone();
+        let split = body["action"] == "split";
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { client.workspace(&body) }).await;
             this.update(cx, |view, cx| {
-                let message = result.err().map(|error| view.describe(&error, cx));
+                let message = result.err().map(|error| match error {
+                    // An Agentty from before splits could be asked for doesn't know the word.
+                    Error::Status(400, _) if split => t(cx, "remote_mode.split_needs_update").to_string(),
+                    Error::Status(409, _) if split => t(cx, "remote_mode.cant_split").to_string(),
+                    error => view.describe(&error, cx),
+                });
                 if let Some(session) = view.session.as_mut() {
+                    if message.is_some() {
+                        session.await_split = None;
+                    }
                     session.notice = message;
                 }
                 cx.notify();
@@ -655,6 +791,105 @@ impl RemoteView {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The pane a split or the split buttons act on: the focused one of a tab of terminals.
+    fn split_target(&self) -> Option<(u64, u64)> {
+        let session = self.session.as_ref()?;
+        let workspace = current_workspace(session).filter(|workspace| !workspace.sleeping)?;
+        let tab = current_tab(session).filter(|tab| tab.chat.is_none())?;
+        let pane = session.focused.filter(|pane| tab.panes.contains(pane)).unwrap_or(tab.active_pane);
+        tab.panes.contains(&pane).then_some((workspace.id, pane))
+    }
+
+    /// Splits the focused pane there, as the split buttons of that computer do, with `tool` in the
+    /// new half.
+    fn split(&mut self, tool: &'static str, down: bool, cx: &mut Context<Self>) {
+        let Some((workspace, pane)) = self.split_target() else { return };
+        if let Some(session) = self.session.as_mut() {
+            session.await_split = current_tab(session).map(|tab| tab.panes.iter().copied().collect());
+        }
+        self.workspace_action(json!({ "workspace": workspace, "action": "split", "pane": pane, "tool": tool, "down": down }), cx);
+    }
+
+    /// What the new-terminal menu starts, where its target row says.
+    fn launch(&mut self, tool: &'static str, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else { return };
+        let Some(workspace) = session.workspace else { return };
+        match session.launch_to {
+            LaunchTo::Right if self.split_target().is_some() => self.split(tool, false, cx),
+            LaunchTo::Down if self.split_target().is_some() => self.split(tool, true, cx),
+            _ => self.workspace_action(json!({ "workspace": workspace, "action": "new", "tool": tool }), cx),
+        }
+    }
+
+    /// Whether `menu`'s button was clicked by the very click that just closed the menu.
+    fn just_dismissed(&mut self, menu: &'static str) -> bool {
+        self.dismissed.take().is_some_and(|(which, at)| which == menu && at.elapsed() < REOPEN_GUARD)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Dragging edges
+    // -----------------------------------------------------------------------------------------
+
+    fn dragged(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Let go outside the window: the drag is over.
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.end_drag(cx);
+        }
+        let position: Point<Pixels> = event.position;
+        match self.drag.as_ref() {
+            None => {}
+            Some(Drag::Sidebar) => {
+                let width = sidebar_width(f32::from(position.x), f32::from(window.viewport_size().width));
+                if width != self.sidebar_width {
+                    self.sidebar_width = width;
+                    cx.notify();
+                }
+            }
+            Some(Drag::Split { key, index, down, bounds }) => {
+                let bounds = bounds.get();
+                let (from, extent, at) = if *down {
+                    (bounds.origin.y, bounds.size.height, position.y)
+                } else {
+                    (bounds.origin.x, bounds.size.width, position.x)
+                };
+                if extent <= px(0.) {
+                    return;
+                }
+                let at = f32::from(at - from) / f32::from(extent);
+                let (key, index) = (key.clone(), *index);
+                let Some(session) = self.session.as_mut() else { return };
+                let Some(sizes) = session.split_sizes.get(&key).cloned() else { return };
+                let sizes = dragged_sizes(&sizes, index, at);
+                session.split_sizes.insert(key, sizes);
+                cx.notify();
+            }
+        }
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(Drag::Sidebar) = self.drag.take() {
+            let width = self.sidebar_width;
+            update_settings(cx, |s| s.remote.mode_sidebar_width = width);
+        }
+        cx.notify();
+    }
+
+    fn toggle_group(&mut self, group: String, cx: &mut Context<Self>) {
+        update_settings(cx, |s| {
+            let collapsed = &mut s.remote.mode_list.collapsed;
+            match collapsed.iter().position(|name| *name == group) {
+                Some(index) => {
+                    collapsed.remove(index);
+                }
+                None => {
+                    collapsed.insert(0, group);
+                    collapsed.truncate(RemoteModeList::MAX_COLLAPSED);
+                }
+            }
+        });
         cx.notify();
     }
 
@@ -732,6 +967,76 @@ pub fn is_picture(path: &std::path::Path) -> bool {
     matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tiff" | "tif" | "webp")
 }
 
+/// Tailscale connected, with nothing in the way: other devices of the account can be reached.
+fn usable(status: &tailscale::Status) -> bool {
+    status.installed && status.running && status.trouble.is_none()
+}
+
+/// The workspace list's width for an edge dragged to `x` in a window `viewport` wide.
+fn sidebar_width(x: f32, viewport: f32) -> f32 {
+    x.min(MAX_SIDEBAR).min(viewport - MIN_TERMINALS).max(MIN_SIDEBAR).round()
+}
+
+/// The shares of a split's parts once the divider after part `index` is dragged to `at` (0 to 1
+/// along the whole split): the two parts beside it trade room, the others keep theirs.
+fn dragged_sizes(sizes: &[f32], index: usize, at: f32) -> Vec<f32> {
+    let mut out = sizes.to_vec();
+    if index + 1 >= sizes.len() {
+        return out;
+    }
+    let total: f32 = sizes.iter().sum();
+    let before: f32 = sizes[..index].iter().sum();
+    let pair = sizes[index] + sizes[index + 1];
+    let least = (MIN_SHARE * total).min(pair / 2.);
+    let first = (at * total - before).clamp(least, pair - least);
+    out[index] = first;
+    out[index + 1] = pair - first;
+    out
+}
+
+fn layout_panes(layout: &Layout, out: &mut Vec<u64>) {
+    match layout {
+        Layout::Pane(pane) => out.push(*pane),
+        Layout::Split { children, .. } => children.iter().for_each(|child| layout_panes(child, out)),
+    }
+}
+
+/// A part of the workspace list: a group with its heading, or the workspaces outside any group.
+struct Part<'a> {
+    group: Option<&'a str>,
+    color: Option<&'a str>,
+    members: Vec<&'a Workspace>,
+}
+
+/// The workspaces as the list shows them: by group in the order the groups come, filtered and
+/// ordered as `options` say. The workspace in front is never filtered out: the list always shows
+/// where you are.
+fn listed<'a>(workspaces: &'a [Workspace], options: &RemoteModeList, selected: Option<u64>) -> Vec<Part<'a>> {
+    let mut parts: Vec<Part<'a>> = Vec::new();
+    for workspace in workspaces {
+        let hidden = options.hide_sleeping && workspace.sleeping
+            || options.hide_default_branch && workspace.branch.as_deref().is_some_and(|branch| DEFAULT_BRANCHES.contains(&branch));
+        if hidden && selected != Some(workspace.id) {
+            continue;
+        }
+        let group = workspace.group.as_deref();
+        match parts.iter_mut().find(|part| part.group == group) {
+            Some(part) => part.members.push(workspace),
+            None => parts.push(Part { group, color: workspace.group_color.as_deref(), members: vec![workspace] }),
+        }
+    }
+    for part in &mut parts {
+        if options.by_name {
+            part.members.sort_by_cached_key(|workspace| workspace.name.to_lowercase());
+        }
+        if options.awake_first {
+            // Stable: each half keeps the order it had.
+            part.members.sort_by_key(|workspace| workspace.sleeping);
+        }
+    }
+    parts
+}
+
 fn current_workspace(session: &Session) -> Option<&Workspace> {
     session.workspace.and_then(|id| session.overview.workspaces.iter().find(|w| w.id == id))
 }
@@ -757,7 +1062,7 @@ fn shown_panes(session: &Session) -> Vec<u64> {
     if let Some(chat) = tab.chat.as_ref() {
         return vec![chat.lead];
     }
-    let mut panes: Vec<u64> = tab.panes.iter().copied().take(MAX_SHOWN_PANES).collect();
+    let mut panes: Vec<u64> = tab.panes.iter().copied().take(max_shown(&session.overview)).collect();
     let keep = session.focused.filter(|p| tab.panes.contains(p)).unwrap_or(tab.active_pane);
     if tab.panes.contains(&keep) && !panes.contains(&keep) {
         panes.pop();
@@ -879,6 +1184,11 @@ impl RemoteView {
             })
             .collect();
         let asking = self.asking.clone().filter(|_| !self.busy);
+        // Tailscale is what reaches the other computer: when it can't be used here, the page says
+        // what is missing and how to put it right, instead of a search that finds nothing.
+        let waiting = self.tailscale.clone().filter(|status| !usable(status));
+        let tailscale_ready = waiting.is_none();
+        let tailscale_card = waiting.map(|status| self.render_tailscale_card(&status, cx));
         div()
             .id("remote-connect")
             .size_full()
@@ -983,10 +1293,19 @@ impl RemoteView {
                         )
                     })
                     .when(self.busy, |d| d.child(crate::ui::loading_row(t(cx, "remote_mode.connecting"))))
-                    .child(div().flex().items_center().justify_between().child(heading(t(cx, "remote_mode.found"))).child(
-                        crate::ui::icon_only_sized("remote-search", "refresh-cw", 22., 13., cx.listener(|this, _, _, cx| this.search(cx))),
-                    ))
-                    .child(div().flex().flex_col().gap_2().children(found_rows))
+                    .children(tailscale_card)
+                    .when(tailscale_ready, |d| {
+                        d.child(div().flex().items_center().justify_between().child(heading(t(cx, "remote_mode.found"))).child(
+                            crate::ui::icon_only_sized(
+                                "remote-search",
+                                "refresh-cw",
+                                22.,
+                                13.,
+                                cx.listener(|this, _, _, cx| this.search(cx)),
+                            ),
+                        ))
+                        .child(div().flex().flex_col().gap_2().children(found_rows))
+                    })
                     .when(!saved_rows.is_empty(), |d| {
                         d.child(heading(t(cx, "remote_mode.recent"))).child(div().flex().flex_col().gap_2().children(saved_rows))
                     })
@@ -1054,101 +1373,208 @@ impl RemoteView {
         .detach();
     }
 
-    fn render_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// What Tailscale needs before another Agentty can be reached: what is wrong, how to put it
+    /// right, and the button that does it.
+    fn render_tailscale_card(&mut self, status: &tailscale::Status, cx: &mut Context<Self>) -> AnyElement {
+        use super::super::remote_trouble::{guidance, Fix, MAC_USERS, TAILSCALE_DOWNLOAD, TAILSCALE_MACHINES};
+        let (what, how, fix) = guidance(status, std::env::consts::OS);
+        let fix = match fix {
+            Fix::Download => Some(crate::ui::action_button("remote-mode-ts-fix", t(cx, "remote.install_tailscale"), |_, _, cx| {
+                cx.open_url(TAILSCALE_DOWNLOAD)
+            })),
+            Fix::OpenApp => {
+                Some(crate::ui::action_button("remote-mode-ts-fix", t(cx, "remote.ts.open_app"), |_, _, _| tailscale::open_app()))
+            }
+            Fix::Open(url) => {
+                let label = if url == TAILSCALE_MACHINES { "remote.ts.open_machines" } else { "remote.ts.sign_in" };
+                Some(crate::ui::action_button("remote-mode-ts-fix", t(cx, label), move |_, _, cx| cx.open_url(&url)))
+            }
+            Fix::Settings(page) => {
+                let label = if page == MAC_USERS { "remote.ts.open_users" } else { "remote.ts.open_extensions" };
+                Some(crate::ui::action_button("remote-mode-ts-fix", t(cx, label), move |_, _, cx| cx.open_url(page)))
+            }
+            Fix::Copy(command) => Some(crate::ui::action_button("remote-mode-ts-fix", t(cx, "remote.ts.copy_command"), move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_string()))
+            })),
+            Fix::None => None,
+        };
+        let guide = crate::guide_url(settings(cx).language.code(), "remote-access");
         div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(hex(Chrome::PANEL))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().pt_0p5().child(crate::ui::icon("triangle-alert", 14., hex(Chrome::WARNING))))
+                    .child(div().flex_1().min_w_0().text_color(hex(Chrome::BRIGHT)).child(t(cx, what).to_string())),
+            )
+            .child(div().t_small().text_color(hex(Chrome::MUTED)).child(t(cx, "remote_mode.needs_tailscale").to_string()))
+            .child(div().t_small().text_color(hex(Chrome::FOREGROUND)).child(t(cx, how).to_string()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(fix)
+                    .child(crate::ui::icon_button(
+                        "remote-mode-ts-recheck",
+                        t(cx, "remote.setup.recheck"),
+                        cx.listener(|this, _, _, cx| this.look(cx)),
+                    ))
+                    .child(crate::ui::icon_button("remote-mode-ts-guide", t(cx, "remote.ts.guide"), move |_, _, cx| cx.open_url(&guide))),
+            )
+            .into_any_element()
+    }
+
+    fn render_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let dragging = self.drag.is_some();
+        let sidebar_drag = matches!(self.drag, Some(Drag::Sidebar));
+        div()
+            .id("remote-session")
             .size_full()
             .flex()
-            .child(self.render_sidebar(cx))
+            // An edge is being dragged: wherever the pointer goes in the window, it follows.
+            .when(dragging, |d| {
+                d.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.dragged(event, window, cx)))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            })
+            .child(self.render_sidebar(window, cx))
+            .child(
+                div()
+                    .id("remote-sidebar-resize")
+                    .group("remote-sidebar-resize")
+                    .w(px(5.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .flex()
+                    .justify_center()
+                    .bg(hex(Chrome::SIDE_BAR))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h_full()
+                            .bg(hex(Chrome::BORDER))
+                            .group_hover("remote-sidebar-resize", |s| s.w(px(5.)).bg(hex(Chrome::ACCENT)))
+                            .when(sidebar_drag, |d| d.w(px(5.)).bg(hex(Chrome::ACCENT))),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.drag = Some(Drag::Sidebar);
+                            cx.notify();
+                        }),
+                    ),
+            )
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.render_tabs(cx)).child(self.render_panes(window, cx)))
             .into_any_element()
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(session) = self.session.as_ref() else { return div().into_any_element() };
+        let options = settings(cx).remote.mode_list.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut last_group: Option<Option<String>> = None;
-        for workspace in &session.overview.workspaces {
-            if last_group.as_ref() != Some(&workspace.group) {
-                last_group = Some(workspace.group.clone());
-                if let Some(group) = &workspace.group {
-                    let color = color_of(workspace.group_color.as_deref()).unwrap_or(Chrome::MUTED);
-                    rows.push(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .px_3()
-                            .pt_3()
-                            .pb_1()
-                            .t_caption()
-                            .text_color(hex(Chrome::MUTED))
-                            .child(div().size(px(7.)).rounded_full().bg(hex(color)))
-                            .child(group.to_uppercase())
-                            .into_any_element(),
-                    );
-                }
+        for (part_index, part) in listed(&session.overview.workspaces, &options, session.workspace).into_iter().enumerate() {
+            let mut folded = false;
+            if let Some(group) = part.group {
+                folded = options.collapsed.iter().any(|name| name == group);
+                let color = color_of(part.color).unwrap_or(Chrome::MUTED);
+                let name = group.to_string();
+                rows.push(
+                    div()
+                        .id(("remote-group", part_index))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .mx_1p5()
+                        .mt_2()
+                        .px_1p5()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .t_caption()
+                        .text_color(hex(Chrome::MUTED))
+                        .hover(|s| s.bg(hex(Chrome::HOVER)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(name.clone(), cx)))
+                        .child(crate::ui::icon(if folded { "chevron-right" } else { "chevron-down" }, 11., hex(Chrome::MUTED)))
+                        .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(hex(color)))
+                        .child(div().flex_1().min_w_0().truncate().child(group.to_uppercase()))
+                        .child(part.members.len().to_string())
+                        .into_any_element(),
+                );
             }
-            let sessions: Vec<&RemoteSession> = session.overview.sessions.iter().filter(|s| s.workspace_id == workspace.id).collect();
-            let waiting = sessions.iter().filter(|s| s.needs_user).count();
-            let working = sessions.iter().any(|s| s.working);
-            let selected = session.workspace == Some(workspace.id);
-            let id = workspace.id;
-            let color = color_of(workspace.color.as_deref());
-            rows.push(
-                div()
-                    .id(("remote-ws", id))
-                    .mx_1p5()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(hex(Chrome::SELECTED)))
-                    .when(!selected, |d| d.hover(|s| s.bg(hex(Chrome::HOVER))))
-                    .when(workspace.sleeping, |d| d.opacity(0.6))
-                    .on_click(cx.listener(move |this, _, window, cx| this.select_workspace(id, window, cx)))
-                    .child(div().flex_shrink_0().w(px(3.)).h(px(26.)).rounded_full().bg(color.map_or(hex_alpha(0, 0.), hex)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(hex(if selected { Chrome::BRIGHT } else { Chrome::FOREGROUND }))
-                                    .child(workspace.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .t_caption()
-                                    .truncate()
-                                    .text_color(hex(Chrome::MUTED))
-                                    .child(workspace.branch.clone().unwrap_or_else(|| workspace.folder.clone())),
-                            ),
-                    )
-                    .when(workspace.sleeping, |d| d.child(crate::ui::icon("moon", 12., hex(Chrome::MUTED))))
-                    .when(working && waiting == 0, |d| d.child(div().size(px(7.)).rounded_full().bg(hex(Chrome::ORANGE))))
-                    .when(waiting > 0, |d| {
-                        d.child(
+            if folded {
+                continue;
+            }
+            for workspace in part.members {
+                let sessions: Vec<&RemoteSession> = session.overview.sessions.iter().filter(|s| s.workspace_id == workspace.id).collect();
+                let waiting = sessions.iter().filter(|s| s.needs_user).count();
+                let working = sessions.iter().any(|s| s.working);
+                let selected = session.workspace == Some(workspace.id);
+                let id = workspace.id;
+                let color = color_of(workspace.color.as_deref());
+                rows.push(
+                    div()
+                        .id(("remote-ws", id))
+                        .mx_1p5()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(hex(Chrome::SELECTED)))
+                        .when(!selected, |d| d.hover(|s| s.bg(hex(Chrome::HOVER))))
+                        .when(workspace.sleeping, |d| d.opacity(0.6))
+                        .on_click(cx.listener(move |this, _, window, cx| this.select_workspace(id, window, cx)))
+                        .child(div().flex_shrink_0().w(px(3.)).h(px(26.)).rounded_full().bg(color.map_or(hex_alpha(0, 0.), hex)))
+                        .child(
                             div()
-                                .flex_shrink_0()
-                                .min_w(px(16.))
-                                .h(px(16.))
-                                .px_1()
-                                .rounded_full()
-                                .bg(hex(Chrome::ERROR))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .t_caption()
-                                .text_color(hex(Chrome::ON_ACCENT))
-                                .child(waiting.to_string()),
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(hex(if selected { Chrome::BRIGHT } else { Chrome::FOREGROUND }))
+                                        .child(workspace.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .t_caption()
+                                        .truncate()
+                                        .text_color(hex(Chrome::MUTED))
+                                        .child(workspace.branch.clone().unwrap_or_else(|| workspace.folder.clone())),
+                                ),
                         )
-                    })
-                    .into_any_element(),
-            );
+                        .when(workspace.sleeping, |d| d.child(crate::ui::icon("moon", 12., hex(Chrome::MUTED))))
+                        .when(working && waiting == 0, |d| d.child(div().size(px(7.)).rounded_full().bg(hex(Chrome::ORANGE))))
+                        .when(waiting > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .min_w(px(16.))
+                                    .h(px(16.))
+                                    .px_1()
+                                    .rounded_full()
+                                    .bg(hex(Chrome::ERROR))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .t_caption()
+                                    .text_color(hex(Chrome::ON_ACCENT))
+                                    .child(waiting.to_string()),
+                            )
+                        })
+                        .into_any_element(),
+                );
+            }
         }
         if session.received && rows.is_empty() {
             rows.push(
@@ -1161,25 +1587,27 @@ impl RemoteView {
             _ => (Chrome::MUTED, Some(t(cx, "remote_mode.connecting"))),
         };
         let name = session.target.name.clone();
+        let options_open = self.options_open;
+        // A window made narrower since the edge was dragged still leaves the terminals their room.
+        let width = sidebar_width(self.sidebar_width, f32::from(window.viewport_size().width));
         div()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(width))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
             .bg(hex(Chrome::SIDE_BAR))
-            .border_r_1()
-            .border_color(hex(Chrome::BORDER))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_3()
+                    .gap_1()
+                    .pl_3()
+                    .pr_1p5()
                     .py_2()
                     .border_b_1()
                     .border_color(hex(Chrome::BORDER))
-                    .child(div().size(px(8.)).rounded_full().bg(hex(dot)))
+                    .child(div().mr_1().flex_shrink_0().size(px(8.)).rounded_full().bg(hex(dot)))
                     .child(
                         div().flex_1().min_w_0().child(div().truncate().text_color(hex(Chrome::BRIGHT)).child(name)).child(
                             div()
@@ -1189,16 +1617,138 @@ impl RemoteView {
                                 .child(state.map(str::to_string).unwrap_or_else(|| self.host().unwrap_or_default())),
                         ),
                     )
-                    .child(crate::ui::icon_only_sized(
-                        "remote-disconnect",
-                        "unlink",
-                        24.,
-                        13.,
-                        cx.listener(|this, _, _, cx| this.disconnect(false, cx)),
-                    )),
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                crate::ui::icon_only_sized(
+                                    "remote-list-options",
+                                    "settings",
+                                    24.,
+                                    13.,
+                                    cx.listener(|this, _, _, cx| {
+                                        if this.just_dismissed("options") {
+                                            return;
+                                        }
+                                        this.options_open = !this.options_open;
+                                        cx.notify();
+                                    }),
+                                )
+                                .when(options_open, |d| d.bg(hex(Chrome::SELECTED)))
+                                .tooltip(crate::ui::Tooltip::text(t(cx, "workspace_options.title"), None)),
+                            )
+                            .when(options_open, |d| {
+                                d.child(div().absolute().top(px(26.)).left_0().child(crate::ui::snapped(
+                                    self.render_list_options(&options, cx),
+                                    gpui::Anchor::TopLeft,
+                                    3,
+                                )))
+                            }),
+                    )
+                    .child(
+                        crate::ui::icon_only_sized(
+                            "remote-disconnect",
+                            "unlink",
+                            24.,
+                            13.,
+                            cx.listener(|this, _, _, cx| this.disconnect(false, cx)),
+                        )
+                        .tooltip(crate::ui::Tooltip::text(t(cx, "remote_mode.disconnect"), None)),
+                    ),
             )
             .child(div().id("remote-ws-list").flex_1().min_h_0().overflow_y_scroll().py_1().children(rows))
             .into_any_element()
+    }
+
+    /// The workspace list's options: its order and what it leaves out, as the local list's menu
+    /// has them. Kept here, for this list alone.
+    fn render_list_options(&self, options: &RemoteModeList, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::super::settings_page::switch;
+        let section = |text: &str| div().px_1().pt_2().pb_1().t_small().text_color(hex(Chrome::MUTED)).child(text.to_string());
+        let row = |glyph: &'static str, label: &str, control: gpui::Stateful<gpui::Div>| {
+            div()
+                .px_1()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .t_body()
+                .text_color(hex(Chrome::FOREGROUND))
+                .child(crate::ui::icon(glyph, crate::ui::IconSize::INLINE, hex(Chrome::MUTED)))
+                .child(div().flex_1().min_w_0().child(label.to_string()))
+                .child(control)
+        };
+        let flip = |id: &'static str, on: bool, change: fn(&mut RemoteModeList), cx: &mut Context<Self>| {
+            switch(
+                id,
+                on,
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    update_settings(cx, |s| change(&mut s.remote.mode_list));
+                    cx.notify();
+                }),
+            )
+        };
+        let by_name = options.by_name;
+        let choice = |id: &'static str, label: &'static str, value: bool, cx: &mut Context<Self>| {
+            let on = by_name == value;
+            div()
+                .id(id)
+                .flex_1()
+                .py_1()
+                .rounded_sm()
+                .flex()
+                .justify_center()
+                .t_small()
+                .cursor_pointer()
+                .text_color(hex(if on { Chrome::BRIGHT } else { Chrome::MUTED }))
+                .when(on, |d| d.bg(hex(Chrome::SELECTED)))
+                .when(!on, |d| d.hover(crate::ui::hover_fill))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    update_settings(cx, |s| s.remote.mode_list.by_name = value);
+                    cx.notify();
+                }))
+                .child(t(cx, label))
+        };
+        crate::ui::popover()
+            .id("remote-list-options-menu")
+            .w(px(300.))
+            .p_2()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.options_open) {
+                    this.dismissed = Some(("options", Instant::now()));
+                }
+                cx.notify();
+            }))
+            .child(section(t(cx, "workspace_options.sort_by")))
+            .child(
+                div()
+                    .flex()
+                    .p_0p5()
+                    .gap_0p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(hex(Chrome::OVERLAY_BORDER))
+                    .child(choice("remote-sort-manual", "workspace_options.sort_manual", false, cx))
+                    .child(choice("remote-sort-name", "workspace_options.sort_name", true, cx)),
+            )
+            .child(row(
+                "sun",
+                t(cx, "workspace_options.awake_first"),
+                flip("remote-awake-first", options.awake_first, |o| o.awake_first = !o.awake_first, cx),
+            ))
+            .child(div().mt_2().h(px(1.)).bg(hex(Chrome::OVERLAY_BORDER)))
+            .child(section(t(cx, "workspace_options.filters")))
+            .child(row(
+                "moon",
+                t(cx, "workspace_options.hide_sleeping"),
+                flip("remote-hide-sleeping", options.hide_sleeping, |o| o.hide_sleeping = !o.hide_sleeping, cx),
+            ))
+            .child(row(
+                "git-branch",
+                t(cx, "workspace_options.hide_default_branch"),
+                flip("remote-hide-default", options.hide_default_branch, |o| o.hide_default_branch = !o.hide_default_branch, cx),
+            ))
     }
 
     fn render_tabs(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1272,25 +1822,51 @@ impl RemoteView {
             );
         }
         let menu_open = session.new_tab_menu;
-        let new_tab = |id: &'static str, label: String, tool: &'static str, cx: &mut Context<Self>| {
+        let sleeping = workspace.sleeping;
+        let can_split = self.split_target().is_some();
+        // A target that can't be had here (no tab to split) falls back to a new tab.
+        let launch_to = if can_split { session.launch_to } else { LaunchTo::Tab };
+        let entry = |id: &'static str, label: String, tool: &'static str, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px_3()
-                .py_1()
                 .flex()
                 .items_center()
                 .gap_2()
-                .rounded_sm()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(crate::ui::hover_fill)
+                .child(crate::brand::avatar_brand(tool, 18.))
+                .child(div().flex_1().min_w_0().truncate().t_body().child(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.launch(tool, cx)))
+        };
+        let target = |id: &'static str, glyph: &'static str, label: &'static str, value: LaunchTo, cx: &mut Context<Self>| {
+            let on = launch_to == value;
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .rounded_md()
                 .cursor_pointer()
                 .t_small()
-                .hover(|s| s.bg(hex(Chrome::HOVER)))
-                .child(crate::brand::avatar_colored(tool, 12.))
-                .child(label)
+                .text_color(hex(if on { Chrome::BRIGHT } else { Chrome::MUTED }))
+                .when(on, |d| d.bg(hex(Chrome::SELECTED)))
+                .hover(|s| s.text_color(hex(Chrome::BRIGHT)))
+                .child(crate::ui::icon(glyph, 12., hex(if on { Chrome::BRIGHT } else { Chrome::MUTED })))
+                .child(div().min_w_0().truncate().child(t(cx, label)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.workspace_action(json!({ "workspace": workspace_id, "action": "new", "tool": tool }), cx)
+                    if let Some(session) = this.session.as_mut() {
+                        session.launch_to = value;
+                    }
+                    cx.notify();
                 }))
         };
-        let sleeping = workspace.sleeping;
         div()
             .h(px(34.))
             .flex_shrink_0()
@@ -1305,33 +1881,100 @@ impl RemoteView {
                         .relative()
                         .flex()
                         .items_center()
+                        .gap_0p5()
                         .px_1()
-                        .child(crate::ui::icon_only_sized(
-                            "remote-new-tab",
-                            "plus",
-                            26.,
-                            14.,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(session) = this.session.as_mut() {
-                                    session.new_tab_menu = !session.new_tab_menu;
-                                }
-                                cx.notify();
-                            }),
-                        ))
+                        .child(
+                            crate::ui::icon_only_sized(
+                                "remote-new-tab",
+                                "plus",
+                                26.,
+                                14.,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.just_dismissed("launcher") {
+                                        return;
+                                    }
+                                    if let Some(session) = this.session.as_mut() {
+                                        session.new_tab_menu = !session.new_tab_menu;
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .when(menu_open, |d| d.bg(hex(Chrome::SELECTED)))
+                            .tooltip(crate::ui::Tooltip::text(t(cx, "launcher.target_tab"), None)),
+                        )
+                        // The split buttons, as beside the local tabs: a shell beside or below the
+                        // focused pane, in one click.
+                        .when(can_split, |d| {
+                            d.child(
+                                crate::ui::icon_only_sized(
+                                    "remote-split-right",
+                                    "columns-2",
+                                    26.,
+                                    14.,
+                                    cx.listener(|this, _, _, cx| this.split("shell", false, cx)),
+                                )
+                                .tooltip(crate::ui::Tooltip::text(t(cx, "split.right"), None)),
+                            )
+                            .child(
+                                crate::ui::icon_only_sized(
+                                    "remote-split-down",
+                                    "rows-2",
+                                    26.,
+                                    14.,
+                                    cx.listener(|this, _, _, cx| this.split("shell", true, cx)),
+                                )
+                                .tooltip(crate::ui::Tooltip::text(t(cx, "split.down"), None)),
+                            )
+                        })
                         .when(menu_open, |d| {
                             d.child(
-                                gpui::deferred(
+                                div().absolute().top(px(32.)).right_0().child(crate::ui::snapped(
                                     crate::ui::popover()
-                                        .absolute()
-                                        .top(px(30.))
-                                        .right_0()
-                                        .p_1()
-                                        .min_w(px(160.))
-                                        .child(new_tab("remote-new-shell", t(cx, "status.shell").to_string(), "shell", cx))
-                                        .child(new_tab("remote-new-claude", "Claude Code".into(), "claude", cx))
-                                        .child(new_tab("remote-new-codex", "Codex".into(), "codex", cx)),
-                                )
-                                .with_priority(2),
+                                        .id("remote-launcher")
+                                        .w(px(280.))
+                                        .occlude()
+                                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                            if let Some(session) = this.session.as_mut() {
+                                                if std::mem::take(&mut session.new_tab_menu) {
+                                                    this.dismissed = Some(("launcher", Instant::now()));
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                        // Where what is picked below opens. A split starts where its pane is.
+                                        .child(
+                                            div()
+                                                .mx_2()
+                                                .mb_1()
+                                                .p_0p5()
+                                                .flex()
+                                                .gap_0p5()
+                                                .rounded_md()
+                                                .bg(hex(Chrome::PANEL))
+                                                .child(target("remote-launch-tab", "plus", "launcher.target_tab", LaunchTo::Tab, cx))
+                                                .when(can_split, |d| {
+                                                    d.child(target(
+                                                        "remote-launch-right",
+                                                        "columns-2",
+                                                        "launcher.target_right",
+                                                        LaunchTo::Right,
+                                                        cx,
+                                                    ))
+                                                    .child(target(
+                                                        "remote-launch-down",
+                                                        "rows-2",
+                                                        "launcher.target_down",
+                                                        LaunchTo::Down,
+                                                        cx,
+                                                    ))
+                                                }),
+                                        )
+                                        .child(entry("remote-new-shell", t(cx, "welcome.terminal").to_string(), "shell", cx))
+                                        .child(entry("remote-new-claude", "Claude Code".into(), "claude", cx))
+                                        .child(entry("remote-new-codex", "Codex".into(), "codex", cx)),
+                                    gpui::Anchor::TopRight,
+                                    2,
+                                )),
                             )
                         }),
                 )
@@ -1380,8 +2023,8 @@ impl RemoteView {
             .into_iter()
             .map(|pane| (pane, session.overview.sessions.iter().find(|s| s.pane == pane).map(|s| s.title.clone()).unwrap_or_default()))
             .collect();
-        let mut columns: Vec<AnyElement> = Vec::new();
-        for (index, pane) in panes.iter().copied().enumerate() {
+        let mut cells: HashMap<u64, AnyElement> = HashMap::new();
+        for pane in panes.iter().copied() {
             let info = session.overview.sessions.iter().find(|s| s.pane == pane).cloned();
             let focused = session.focused == Some(pane);
             let chat = shows_chat(session, pane);
@@ -1396,16 +2039,14 @@ impl RemoteView {
             let tool = info.as_ref().map(|s| s.tool.clone()).unwrap_or_else(|| "shell".into());
             let status = info.as_ref().map(|s| (s.status.clone(), color_of(Some(&s.color)).unwrap_or(Chrome::MUTED)));
             let asks = info.as_ref().and_then(|s| s.asks.clone()).filter(|_| info.as_ref().is_some_and(|s| s.needs_user));
-            columns.push(
+            cells.insert(
+                pane,
                 div()
                     .id(("remote-pane", pane))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .size_full()
                     .flex()
                     .flex_col()
-                    .when(index > 0, |d| d.border_l_1().border_color(hex(Chrome::BORDER)))
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(pane, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(pane, window, cx)))
                     .child(
                         div()
                             .h(px(26.))
@@ -1439,9 +2080,32 @@ impl RemoteView {
                     .into_any_element(),
             );
         }
-        if columns.is_empty() {
+        if cells.is_empty() {
             return center(div().text_color(hex(Chrome::MUTED)).child(t(cx, "remote_mode.no_tabs")).into_any_element());
         }
+        // Split as the tab is split there, with only the panes in view. A server from before it
+        // told how lists them: side by side then.
+        let layout = tab
+            .as_ref()
+            .and_then(|tab| tab.layout.as_ref())
+            .and_then(|layout| layout.only(&panes))
+            .filter(|layout| {
+                let mut inside = Vec::new();
+                layout_panes(layout, &mut inside);
+                inside.len() == panes.len()
+            })
+            .unwrap_or_else(|| match panes.as_slice() {
+                [pane] => Layout::Pane(*pane),
+                panes => {
+                    Layout::Split { down: false, sizes: vec![1.; panes.len()], children: panes.iter().copied().map(Layout::Pane).collect() }
+                }
+            });
+        let sizes = session.split_sizes.clone();
+        let dragging = match &self.drag {
+            Some(Drag::Split { key, index, .. }) => Some((key.clone(), *index)),
+            _ => None,
+        };
+        let tree = render_layout(&layout, &mut cells, &sizes, dragging.as_ref(), cx);
         div()
             .flex_1()
             .min_h_0()
@@ -1469,13 +2133,161 @@ impl RemoteView {
                         })),
                 )
             })
-            .child(div().flex_1().min_h_0().flex().children(columns))
+            .child(div().flex_1().min_h_0().child(tree))
             .into_any_element()
     }
 }
 
+/// A tab's split, drawn: each part takes its share of the room, with a divider to drag between
+/// two of them.
+fn render_layout(
+    layout: &Layout,
+    cells: &mut HashMap<u64, AnyElement>,
+    dragged: &HashMap<Vec<u64>, Vec<f32>>,
+    dragging: Option<&(Vec<u64>, usize)>,
+    cx: &mut Context<RemoteView>,
+) -> AnyElement {
+    let (down, sizes, children) = match layout {
+        Layout::Pane(pane) => return cells.remove(pane).unwrap_or_else(|| div().into_any_element()),
+        Layout::Split { down, sizes, children } => (*down, sizes, children),
+    };
+    let mut key = Vec::new();
+    layout_panes(layout, &mut key);
+    let sizes: Vec<f32> = dragged.get(&key).filter(|own| own.len() == children.len()).unwrap_or(sizes).clone();
+    let sizes = if sizes.len() == children.len() { sizes } else { vec![1.; children.len()] };
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let mut row = div().relative().size_full().flex().when(down, |d| d.flex_col()).child({
+        // Where this split is on screen, for a divider dragged across it.
+        let bounds = bounds.clone();
+        gpui::canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {}).absolute().size_full()
+    });
+    for (index, child) in children.iter().enumerate() {
+        if index > 0 {
+            let at = index - 1;
+            // Named after every pane of the split: one nested in another starts with the same pane.
+            let panes = key.iter().map(u64::to_string).collect::<Vec<_>>().join("-");
+            let group = SharedString::from(format!("remote-divider-{panes}-{at}"));
+            let lit = dragging.is_some_and(|(held, held_at)| *held == key && *held_at == at);
+            let (key, sizes, bounds) = (key.clone(), sizes.clone(), bounds.clone());
+            let line = div().bg(hex(Chrome::BORDER)).map(|d| if down { d.h(px(1.)).w_full() } else { d.w(px(1.)).h_full() });
+            row = row.child(
+                div()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .map(|d| {
+                        if down {
+                            d.h(px(5.)).w_full().cursor(gpui::CursorStyle::ResizeUpDown)
+                        } else {
+                            d.w(px(5.)).h_full().cursor(gpui::CursorStyle::ResizeLeftRight)
+                        }
+                    })
+                    .child(
+                        line.group_hover(group, move |s| {
+                            if down {
+                                s.h(px(5.)).bg(hex(Chrome::ACCENT))
+                            } else {
+                                s.w(px(5.)).bg(hex(Chrome::ACCENT))
+                            }
+                        })
+                        .when(lit, |d| {
+                            if down {
+                                d.h(px(5.)).bg(hex(Chrome::ACCENT))
+                            } else {
+                                d.w(px(5.)).bg(hex(Chrome::ACCENT))
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(session) = this.session.as_mut() {
+                                // From the shares on screen now.
+                                session.split_sizes.entry(key.clone()).or_insert_with(|| sizes.clone());
+                            }
+                            this.drag = Some(Drag::Split { key: key.clone(), index: at, down, bounds: bounds.clone() });
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        let mut part = div().min_w_0().min_h_0().overflow_hidden();
+        let style = part.style();
+        style.flex_grow = Some(sizes[index].max(0.01));
+        style.flex_shrink = Some(1.);
+        style.flex_basis = Some(gpui::relative(0.).into());
+        row = row.child(part.child(render_layout(child, cells, dragged, dragging, cx)));
+    }
+    row.into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn workspace(id: u64, name: &str, group: Option<&str>, sleeping: bool, branch: Option<&str>) -> Workspace {
+        Workspace {
+            id,
+            name: name.into(),
+            group: group.map(str::to_string),
+            sleeping,
+            branch: branch.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn names(parts: &[Part]) -> Vec<(Option<String>, Vec<String>)> {
+        parts.iter().map(|part| (part.group.map(str::to_string), part.members.iter().map(|w| w.name.clone()).collect())).collect()
+    }
+
+    #[test]
+    fn the_list_is_grouped_ordered_and_filtered() {
+        let all = vec![
+            workspace(1, "web", Some("Work"), false, Some("feat/x")),
+            workspace(2, "api", Some("Work"), true, Some("main")),
+            workspace(3, "notes", None, false, None),
+            workspace(4, "Docs", Some("Work"), false, Some("main")),
+        ];
+        let work = |members: &[&str]| (Some("Work".to_string()), members.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        let loose = (None, vec!["notes".to_string()]);
+        // As the other computer lists them, a group's workspaces under its one heading.
+        let plain = RemoteModeList::default();
+        assert_eq!(names(&listed(&all, &plain, None)), vec![work(&["web", "api", "Docs"]), loose.clone()]);
+        let by_name = RemoteModeList { by_name: true, ..Default::default() };
+        assert_eq!(names(&listed(&all, &by_name, None)), vec![work(&["api", "Docs", "web"]), loose.clone()]);
+        let awake = RemoteModeList { by_name: true, awake_first: true, ..Default::default() };
+        assert_eq!(names(&listed(&all, &awake, None)), vec![work(&["Docs", "web", "api"]), loose.clone()]);
+        let filtered = RemoteModeList { hide_sleeping: true, hide_default_branch: true, ..Default::default() };
+        assert_eq!(names(&listed(&all, &filtered, None)), vec![work(&["web"]), loose.clone()]);
+        // The workspace in front stays, whatever the filters say.
+        assert_eq!(names(&listed(&all, &filtered, Some(2))), vec![work(&["web", "api"]), loose]);
+    }
+
+    #[test]
+    fn a_divider_trades_room_between_its_two_parts() {
+        let close = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4);
+        assert!(close(&dragged_sizes(&[0.5, 0.5], 0, 0.3), &[0.3, 0.7]));
+        // The second divider of three: the first part keeps its share.
+        assert!(close(&dragged_sizes(&[0.25, 0.25, 0.5], 1, 0.6), &[0.25, 0.35, 0.4]));
+        // Never past what a part needs to stay usable.
+        assert!(close(&dragged_sizes(&[0.5, 0.5], 0, 0.0), &[0.1, 0.9]));
+        assert!(close(&dragged_sizes(&[0.5, 0.5], 0, 2.0), &[0.9, 0.1]));
+        assert!(close(&dragged_sizes(&[1.], 0, 0.5), &[1.]), "nothing to trade with");
+    }
+
+    #[test]
+    fn the_list_keeps_the_terminals_their_room() {
+        assert_eq!(sidebar_width(300., 1400.), 300.);
+        assert_eq!(sidebar_width(40., 1400.), MIN_SIDEBAR);
+        assert_eq!(sidebar_width(900., 1400.), MAX_SIDEBAR);
+        assert_eq!(sidebar_width(400., 700.), 280., "a narrow window");
+        assert_eq!(sidebar_width(400., 500.), MIN_SIDEBAR, "never under its minimum");
+    }
+
     #[test]
     fn addresses_show_their_port_only_when_unusual() {
         assert_eq!(super::shown_address("https://studio.tail1234.ts.net:8743"), "studio.tail1234.ts.net");

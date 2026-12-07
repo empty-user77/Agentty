@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Remote mode splits tabs and shows them as they are split: **+** opens a terminal, Claude Code or Codex in a new
+  tab, to the right of the focused pane or below it, two buttons beside it split with a terminal in one click,
+  and dragging the line between two panes resizes them here. Up to six panes of a tab show at once. Splitting
+  needs this version on the other computer too.
+- Remote mode's workspace list can be resized by its edge, folds its groups, and has options for sorting by
+  name, awake workspaces first, and hiding sleeping workspaces or those on `main` / `master`.
+
+### Changed
+- Remote mode is available whether or not this computer's own Remote access feature is in use. When Tailscale
+  isn't installed, signed in or connected, the connect page says what is missing and how to fix it.
+
+### Fixed
+- Typing over remote access (remote mode, the web page and the mobile apps) echoes sooner, and a terminal that
+  prints keeps up more closely.
+- Resizing a remote mode window or pane no longer flashes through every size on the way.
+- A computer whose terminals are being watched remotely spends far less work on it.
+
 ## [0.4.13] - 2026-12-06
 
 ### Added

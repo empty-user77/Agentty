@@ -15,6 +15,9 @@ use std::ops::Range;
 
 use crate::settings::settings;
 
+/// How long the size has to stay as it is before the server is asked for it.
+const RESIZE_REST: std::time::Duration = std::time::Duration::from_millis(140);
+
 /// Named keys the server takes as they are.
 const NAMED: &[&str] = &[
     "enter",
@@ -94,6 +97,8 @@ pub struct RemoteTerminal {
     /// The size last asked of the server, and the size that fits now.
     sent_size: Option<(u16, u16)>,
     pub fit: Option<(u16, u16)>,
+    /// Bumped with every new fit: only the last one of a drag is sent.
+    fit_seq: u64,
     /// Where the grid was drawn last: the input method's window goes at the cursor.
     layout: Option<Layout>,
 }
@@ -118,6 +123,7 @@ impl RemoteTerminal {
             scroll_remainder: 0.,
             sent_size: None,
             fit: None,
+            fit_seq: 0,
             layout: None,
         }
     }
@@ -153,6 +159,27 @@ impl RemoteTerminal {
         }
         self.sent_size = Some((cols, rows));
         self.send(Input::Resize { pane: self.pane, cols, rows }, cx);
+    }
+
+    /// What fits changed. The first size goes at once; while an edge is dragged only the size it
+    /// comes to rest at does: the program there redraws for every size it is given, and each of
+    /// those screens would flash by here one after another.
+    fn fit_changed(&mut self, cx: &mut Context<Self>) {
+        if self.sent_size.is_none() {
+            return self.send_size(false, cx);
+        }
+        self.fit_seq += 1;
+        let seq = self.fit_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESIZE_REST).await;
+            this.update(cx, |terminal, cx| {
+                if terminal.fit_seq == seq {
+                    terminal.send_size(false, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -400,7 +427,7 @@ impl Element for Grid {
         self.view.update(cx, |view, cx| {
             if view.fit != fit {
                 view.fit = fit;
-                view.send_size(false, cx);
+                view.fit_changed(cx);
             }
             view.layout = Some(Layout { origin, cell_width, line_height, cursor });
         });

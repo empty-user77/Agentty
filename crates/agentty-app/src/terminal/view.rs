@@ -1020,6 +1020,12 @@ impl TerminalView {
         (end.saturating_sub(rows)..end).map(text).collect()
     }
 
+    /// A number that is different whenever `remote_screen` may answer differently (new output, a
+    /// new size): the remote server copies the screen only then.
+    pub fn remote_changes(&self) -> Option<u64> {
+        self.backend.as_ref().map(|backend| backend.changes())
+    }
+
     /// The live screen for the remote page (`crate::remote`): rows of styled runs in the colors
     /// this pane is drawn in, whatever the user scrolled to here, after the newest
     /// `REMOTE_HISTORY` lines of scrollback so the page can be scrolled back too.

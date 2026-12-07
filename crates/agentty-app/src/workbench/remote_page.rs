@@ -121,6 +121,7 @@ impl Workbench {
                 tabs.push(TabInfo {
                     title: tab.title(cx),
                     active_pane: tab.active.read(cx).pane_id,
+                    layout: (panes.len() > 1).then(|| layout_info(&tab.root, cx)),
                     panes,
                     chat: self.remote_chat(tab, cx),
                 });
@@ -190,10 +191,18 @@ impl Workbench {
         (workspaces, sessions)
     }
 
-    pub fn remote_screen(&self, pane_id: u64, cx: &gpui::App) -> Option<Screen> {
+    /// The screen of `pane_id` and the mark it was copied at, unless it is still as it was at
+    /// `seen` (`TerminalView::remote_changes` and the theme's colours): then `None`, and nothing
+    /// is copied. A thousand lines of scrollback are not read again for a screen nobody changed.
+    pub fn remote_screen(&self, pane_id: u64, seen: Option<(u64, u32, u32)>, cx: &gpui::App) -> Option<((u64, u32, u32), Screen)> {
         let (_, pane) = self.remote_panes().find(|(_, p)| p.read(cx).pane_id == pane_id)?;
         let theme = terminal_theme(cx).clone();
-        pane.read(cx).remote_screen(&theme)
+        let view = pane.read(cx);
+        let mark = (view.remote_changes()?, theme.foreground, theme.background);
+        if seen == Some(mark) {
+            return None;
+        }
+        view.remote_screen(&theme).map(|screen| (mark, screen))
     }
 
     /// Applies one of the page's inputs if its terminal is in this window.
@@ -217,6 +226,9 @@ impl Workbench {
             }
             Command::CloseTab { workspace, pane } => return self.remote_close_tab(*workspace, *pane, window, cx),
             Command::NewTab { workspace, kind } => return self.remote_new_tab(*workspace, self.kind_here(*kind, cx), cx),
+            Command::Split { workspace, pane, kind, down } => {
+                return self.remote_split(*workspace, *pane, self.kind_here(*kind, cx), *down, cx)
+            }
             // For another window, which takes it in its turn.
             Command::OpenFolder { window: Some(slot), .. } if *slot != self.slot => return false,
             Command::OpenFolder { folder, kind, group, title, .. } => {
@@ -265,6 +277,7 @@ impl Workbench {
             Command::Scroll { lines, .. } => view.remote_scroll(*lines, cx),
             Command::Release { .. } => view.set_remote_size(None, cx),
             Command::Wake { .. }
+            | Command::Split { .. }
             | Command::NewTab { .. }
             | Command::Sleep { .. }
             | Command::Trash { .. }
@@ -346,6 +359,26 @@ impl Workbench {
         if !shown {
             ws.active_tab = ws.tabs.len() - 1;
         }
+        self.persist(cx);
+        cx.notify();
+        true
+    }
+
+    /// Splits the tab's pane `pane`, as the split buttons do, with `kind` in the new half, started
+    /// where that pane is. The pane focused at the Mac stays the focused one.
+    fn remote_split(&mut self, id: u64, pane: u64, kind: crate::launch::PaneKind, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.remote_workspace(id) else { return false };
+        let found = self.workspaces[index].tabs.iter().enumerate().find_map(|(at, tab)| {
+            if tab.instance.is_some() {
+                return None;
+            }
+            tab.root.leaves().into_iter().find(|leaf| leaf.read(cx).pane_id == pane).map(|leaf| (at, leaf))
+        });
+        let Some((tab, target)) = found else { return false };
+        let cwd = target.read(cx).current_dir();
+        let new = self.spawn_pane(crate::launch::LaunchSpec::new(kind, cwd), cx);
+        let axis = if down { super::Axis::Vertical } else { super::Axis::Horizontal };
+        self.workspaces[index].tabs[tab].root.split(&target, new, axis);
         self.persist(cx);
         cx.notify();
         true
@@ -1723,4 +1756,17 @@ fn card(code: &'static str, title: impl Into<gpui::SharedString>) -> Div {
             .child(div().t_caption().text_color(hex(NEON_CYAN)).child(code))
             .child(div().t_body().font_weight(crate::theme::EMPHASIS).text_color(hex(Chrome::BRIGHT)).child(title.into())),
     )
+}
+
+/// A tab's split as the page is told it.
+fn layout_info(node: &super::PaneNode<super::Pane>, cx: &gpui::App) -> crate::remote::snapshot::LayoutInfo {
+    use crate::remote::snapshot::LayoutInfo;
+    match node {
+        super::PaneNode::Leaf(pane) => LayoutInfo::Pane(pane.read(cx).pane_id),
+        super::PaneNode::Split { axis, children, sizes } => LayoutInfo::Split {
+            down: *axis == super::Axis::Vertical,
+            sizes: sizes.clone(),
+            children: children.iter().map(|child| layout_info(child, cx)).collect(),
+        },
+    }
 }

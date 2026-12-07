@@ -565,6 +565,9 @@ pub struct Overview {
     pub sessions: Vec<Session>,
     #[serde(default)]
     pub windows: Vec<Window>,
+    /// How many live streams this sign-in may hold; a server from before it said gives four.
+    #[serde(default)]
+    pub streams: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -600,8 +603,50 @@ pub struct Tab {
     pub active_pane: u64,
     #[serde(default)]
     pub panes: Vec<u64>,
+    /// How the panes are split; a server from before it told lists them only.
+    #[serde(default)]
+    pub layout: Option<Layout>,
     #[serde(default)]
     pub chat: Option<ChatTab>,
+}
+
+/// A tab's split: a pane, or panes and splits side by side (or stacked, `down`), each with its
+/// share of the room.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Layout {
+    Pane(u64),
+    Split {
+        #[serde(default)]
+        down: bool,
+        #[serde(default)]
+        sizes: Vec<f32>,
+        children: Vec<Layout>,
+    },
+}
+
+impl Layout {
+    /// This layout with only the panes of `shown`: a split left with one part becomes that part.
+    pub fn only(&self, shown: &[u64]) -> Option<Layout> {
+        match self {
+            Layout::Pane(pane) => shown.contains(pane).then(|| self.clone()),
+            Layout::Split { down, sizes, children } => {
+                let mut kept = Vec::new();
+                let mut kept_sizes = Vec::new();
+                for (index, child) in children.iter().enumerate() {
+                    if let Some(child) = child.only(shown) {
+                        kept.push(child);
+                        kept_sizes.push(sizes.get(index).copied().filter(|s| s.is_finite() && *s > 0.).unwrap_or(1.));
+                    }
+                }
+                match kept.len() {
+                    0 => None,
+                    1 => kept.pop(),
+                    _ => Some(Layout::Split { down: *down, sizes: kept_sizes, children: kept }),
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -760,6 +805,24 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_layout_keeps_only_what_is_shown() {
+        let layout: Layout =
+            serde_json::from_str(r#"{"down":false,"sizes":[0.5,0.5],"children":[1,{"down":true,"sizes":[0.3,0.7],"children":[2,3]}]}"#)
+                .unwrap();
+        assert_eq!(layout.only(&[1, 2, 3]), Some(layout.clone()));
+        // The stacked half loses a pane and becomes the other one; the shares that remain stay.
+        assert_eq!(
+            layout.only(&[1, 3]),
+            Some(Layout::Split { down: false, sizes: vec![0.5, 0.5], children: vec![Layout::Pane(1), Layout::Pane(3)] })
+        );
+        assert_eq!(layout.only(&[2]), Some(Layout::Pane(2)));
+        assert_eq!(layout.only(&[9]), None);
+        // An overview without one (an older server) still reads.
+        let tab: Tab = serde_json::from_str(r#"{"title":"t","panes":[1]}"#).unwrap();
+        assert_eq!(tab.layout, None);
+    }
 
     #[test]
     fn addresses_are_made_whole() {

@@ -16,10 +16,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct Listener(UnboundedSender<Event>);
+pub struct Listener(UnboundedSender<Event>, Arc<AtomicU64>);
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
+        // Counted for whoever copies the screen (`Backend::changes`): nothing new, nothing to copy.
+        self.1.fetch_add(1, Ordering::Relaxed);
         let _ = self.0.unbounded_send(event);
     }
 }
@@ -57,6 +59,8 @@ impl GridSize {
 
 pub struct Backend {
     pub term: Arc<FairMutex<Term<Listener>>>,
+    /// Goes up with everything the terminal reports (new output above all) and with each resize.
+    changes: Arc<AtomicU64>,
     notifier: Notifier,
     size: GridSize,
     pub child_pid: u32,
@@ -86,7 +90,8 @@ impl Backend {
     pub fn spawn(options: SpawnOptions, size: GridSize) -> Result<(Self, UnboundedReceiver<Event>)> {
         let spec = options.spec;
         let (tx, rx) = unbounded();
-        let listener = Listener(tx);
+        let changes = Arc::new(AtomicU64::new(1));
+        let listener = Listener(tx, changes.clone());
 
         // Credentials chosen in Settings → Accounts (nothing for the agents' own CLI login).
         let auth = spec.auth_setup()?;
@@ -203,6 +208,7 @@ impl Backend {
             Self {
                 term,
                 notifier,
+                changes,
                 size,
                 child_pid,
                 tty_fd,
@@ -225,11 +231,17 @@ impl Backend {
         self.size
     }
 
+    /// A number that is different whenever the screen may be: see `changes`.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
     pub fn resize(&mut self, size: GridSize) {
         if size == self.size || size.columns == 0 || size.lines == 0 {
             return;
         }
         self.size = size;
+        self.changes.fetch_add(1, Ordering::Relaxed);
         self.notifier.on_resize(size.window_size());
         self.term.lock().resize(size);
     }

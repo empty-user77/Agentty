@@ -34,11 +34,11 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Open connections at once; past this a request is answered 503.
-const MAX_CONNECTIONS: usize = 32;
+const MAX_CONNECTIONS: usize = 48;
 /// Live streams at once, in all and per session: one page holds one, so a few devices fit, and
 /// streams can never take every connection.
-const MAX_STREAMS: usize = 16;
-const MAX_STREAMS_PER_SESSION: usize = 4;
+const MAX_STREAMS: usize = 24;
+const MAX_STREAMS_PER_SESSION: usize = 8;
 /// A whole response is written within this, however slowly the other end reads.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(20);
 /// A live stream ends after this and the page reconnects, which checks its session again.
@@ -158,6 +158,9 @@ pub enum Command {
     /// A workspace moved to the trash, where it can be restored. Its worktrees and sync data stay:
     /// nothing the phone asks for deletes them.
     Trash { workspace: u64 },
+    /// The tab's pane `pane` split, to the right or (`down`) below, with a shell or an agent in the
+    /// new half, started where that pane is.
+    Split { workspace: u64, pane: u64, kind: PaneKind, down: bool },
     /// The tab holding `pane` closed, with all its splits. It can be reopened from the closed tabs.
     CloseTab { workspace: u64, pane: u64 },
     /// A new workspace in a folder under the remote folder (checked), with a shell or an agent,
@@ -236,6 +239,7 @@ impl Command {
             | Command::Choice { pane, .. } => Some(*pane),
             Command::Wake { .. }
             | Command::NewTab { .. }
+            | Command::Split { .. }
             | Command::Sleep { .. }
             | Command::Trash { .. }
             | Command::CloseTab { .. }
@@ -379,9 +383,12 @@ struct WorkspaceBody {
     /// For `open`: the window it opens in, which is the account it runs on.
     #[serde(default)]
     window: Option<usize>,
-    /// For `close`: a pane of the tab to close.
+    /// For `close`: a pane of the tab to close. For `split`: the pane to split.
     #[serde(default)]
     pane: Option<u64>,
+    /// For `split`: below the pane instead of to its right.
+    #[serde(default)]
+    down: bool,
 }
 
 #[derive(Deserialize)]
@@ -421,6 +428,8 @@ const MAX_WORKSPACE_FILE_NAME: usize = 70;
 
 /// Tabs the page may open in a minute: a few by hand, never a loop starting hundreds of shells.
 const MAX_NEW_TABS: usize = 10;
+/// Terminals in one tab, past which a page can't split it further.
+const MAX_SPLIT_PANES: usize = 8;
 const NEW_TAB_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
@@ -547,7 +556,8 @@ impl Hub {
                         drop(slot);
                     });
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                // Until one comes, looking at `stop` twice a second.
+                Ok(None) => listener.wait(Duration::from_millis(500)),
                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
             }
         }
@@ -703,6 +713,16 @@ impl Hub {
     /// Panes some page is looking at: only their screens are copied.
     pub fn watched(&self) -> Vec<u64> {
         self.watchers.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().filter(|pane| *pane != 0).collect()
+    }
+
+    /// Whether some page shows a terminal right now.
+    pub fn watching(&self) -> bool {
+        self.watchers.lock().unwrap_or_else(|e| e.into_inner()).keys().any(|pane| *pane != 0)
+    }
+
+    /// The terminals whose last copied screen is still kept for the pages.
+    pub fn screens_held(&self) -> Vec<u64> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).screens.keys().copied().collect()
     }
 
     /// Open streams, for the settings page.
@@ -1633,9 +1653,12 @@ impl Hub {
         let Some(shown) = view.workspaces.iter().find(|w| w.id == body.workspace) else {
             return Response::json(404, &json!({ "error": "no such workspace" }));
         };
-        let tab_found = body.pane.is_some_and(|pane| shown.tabs.iter().any(|tab| tab.panes.contains(&pane)));
+        let tab = body.pane.and_then(|pane| shown.tabs.iter().find(|tab| tab.panes.contains(&pane)));
+        let tab_found = tab.is_some();
+        // A chat tab's panes are its team, and a tab holds only so many terminals.
+        let splittable = tab.is_some_and(|tab| tab.chat.is_none() && tab.panes.len() < MAX_SPLIT_PANES) && !shown.sleeping;
         drop(view);
-        if body.pane.is_some() && body.action != "close" {
+        if body.pane.is_some() && !matches!(body.action.as_str(), "close" | "split") || body.down && body.action != "split" {
             return Response::json(400, &json!({ "error": "bad request" }));
         }
         let command = match (body.action.as_str(), body.tool.as_str()) {
@@ -1655,6 +1678,22 @@ impl Hub {
                     return Response::json(429, &json!({ "error": "busy" }));
                 }
                 Command::NewTab { workspace: body.workspace, kind }
+            }
+            ("split", tool) => {
+                let (Some(pane), Some(kind)) = (body.pane, kind(tool)) else {
+                    return Response::json(400, &json!({ "error": "bad request" }));
+                };
+                if !tab_found {
+                    return Response::json(404, &json!({ "error": "no such tab" }));
+                }
+                if !splittable {
+                    return Response::json(409, &json!({ "error": "can't split" }));
+                }
+                // A new terminal like a new tab's: counted with them.
+                if !self.take_new_tab() {
+                    return Response::json(429, &json!({ "error": "busy" }));
+                }
+                Command::Split { workspace: body.workspace, pane, kind, down: body.down }
             }
             _ => return Response::json(400, &json!({ "error": "bad request" })),
         };
@@ -1879,8 +1918,10 @@ impl Hub {
 /// What the page lists: workspaces, terminals and plugins.
 fn overview(view: &View, voice: bool) -> serde_json::Value {
     // `manage`: this Mac takes `sleep`, `close` and `trash`; `pluginSwitch`: it turns plugins on and
-    // off. An app shows them only where they work.
+    // off. An app shows them only where they work. `streams`: how many live streams one sign-in
+    // may hold, which is how many terminals an app can show side by side.
     json!({
+        "streams": MAX_STREAMS_PER_SESSION,
         "workspaces": view.workspaces,
         "windows": view.windows,
         "sessions": view.sessions,
@@ -2634,10 +2675,66 @@ mod tests {
     }
 
     #[test]
+    fn splits_only_a_pane_of_a_tab_the_page_is_shown() {
+        use crate::remote::snapshot::{LayoutInfo, TabInfo};
+        let hub = hub("secret-password");
+        let tab = |panes: Vec<u64>| TabInfo { title: "tab".into(), active_pane: panes[0], panes, layout: None, chat: None };
+        let mut shown = workspace(3);
+        shown.sleeping = false;
+        shown.tabs = vec![tab(vec![10, 11]), tab((30..30 + MAX_SPLIT_PANES as u64).collect())];
+        shown.tabs[0].layout =
+            Some(LayoutInfo::Split { down: true, sizes: vec![0.5, 0.5], children: vec![LayoutInfo::Pane(10), LayoutInfo::Pane(11)] });
+        let mut other = workspace(5);
+        other.sleeping = false;
+        other.tabs = vec![tab(vec![20])];
+        let mut asleep = workspace(6);
+        asleep.tabs = vec![tab(vec![40])];
+        hub.publish(vec![shown, other, asleep], Vec::new(), Vec::new());
+        let cookie = sign_in(&hub, "secret-password");
+        let (_, _, body) = send(&hub, &Req { cookie: Some(cookie.clone()), ..Req::get("/api/sessions") }.raw());
+        assert!(body.contains(r#""layout":{"down":true,"sizes":[0.5,0.5],"children":[10,11]}"#), "the split is told: {body}");
+        let act = |body: serde_json::Value| send(&hub, &Req { cookie: Some(cookie.clone()), ..Req::post("/api/workspace", body) }.raw()).0;
+
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 11, "tool": "shell" })), 200);
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 10, "tool": "codex", "down": true })), 200);
+        assert_eq!(
+            hub.take_commands(),
+            vec![
+                Command::Split { workspace: 3, pane: 11, kind: PaneKind::Shell, down: false },
+                Command::Split { workspace: 3, pane: 10, kind: PaneKind::Codex, down: true },
+            ]
+        );
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 20, "tool": "shell" })), 404, "another workspace's pane");
+        assert_eq!(act(json!({ "workspace": 4, "action": "split", "pane": 10, "tool": "shell" })), 404, "a workspace not shown");
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "tool": "shell" })), 400, "the pane has to be said");
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 10, "tool": "sh -c x" })), 400, "only the known tools");
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 10 })), 400);
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 30, "tool": "shell" })), 409, "a tab already full");
+        assert_eq!(act(json!({ "workspace": 6, "action": "split", "pane": 40, "tool": "shell" })), 409, "nothing runs in a sleeping one");
+        assert_eq!(act(json!({ "workspace": 3, "action": "new", "tool": "shell", "down": true })), 400, "`down` is a split's");
+        assert!(hub.take_commands().is_empty(), "nothing refused was queued");
+        // New terminals, counted with new tabs: a few a minute.
+        for _ in 2..MAX_NEW_TABS {
+            assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 10, "tool": "shell" })), 200);
+        }
+        assert_eq!(act(json!({ "workspace": 3, "action": "split", "pane": 10, "tool": "shell" })), 429);
+        let anonymous =
+            send(&hub, &Req::post("/api/workspace", json!({ "workspace": 3, "action": "split", "pane": 10, "tool": "shell" })).raw()).0;
+        assert_eq!(anonymous, 401, "needs a session");
+        hub.shutdown();
+    }
+
+    #[test]
     fn sleeps_trashes_and_closes_only_what_the_page_is_shown() {
         let hub = hub("secret-password");
         let mut shown = workspace(3);
-        let tab = |panes: Vec<u64>| crate::remote::snapshot::TabInfo { title: "tab".into(), active_pane: panes[0], panes, chat: None };
+        let tab = |panes: Vec<u64>| crate::remote::snapshot::TabInfo {
+            title: "tab".into(),
+            active_pane: panes[0],
+            panes,
+            layout: None,
+            chat: None,
+        };
         shown.tabs = vec![tab(vec![10, 11]), tab(vec![12])];
         let mut other = workspace(5);
         other.tabs = vec![tab(vec![20])];

@@ -40,7 +40,10 @@ use std::time::Duration;
 const KEYCHAIN_SERVICE: &str = "run.agentty.remote";
 const KEYCHAIN_ACCOUNT: &str = "password";
 const TICK: Duration = Duration::from_millis(200);
-const FAST_TICK: Duration = Duration::from_millis(30);
+const FAST_TICK: Duration = Duration::from_millis(12);
+/// Between rounds while a page shows a terminal: what a program prints there follows closely. A
+/// round copies only the screens that changed (`screen_marks`), so a quiet one costs next to nothing.
+const WATCHED_TICK: Duration = Duration::from_millis(50);
 const FAST_FOR: Duration = Duration::from_millis(1500);
 /// How often the board is copied out while a page asks for it.
 const BOARD_EVERY: Duration = Duration::from_secs(1);
@@ -134,6 +137,9 @@ pub struct Remote {
     waker: Option<futures::channel::mpsc::UnboundedSender<()>>,
     /// When the page last sent input: rounds run fast for a moment after.
     last_input: Option<std::time::Instant>,
+    /// What each watched terminal was at when its screen was last copied for the pages
+    /// (`Workbench::remote_screen`). Only for the screens the server still holds.
+    screen_marks: std::collections::HashMap<u64, (u64, u32, u32)>,
     /// When the dashboard was last redrawn for its live counters.
     last_dashboard: Option<std::time::Instant>,
     /// When the workspace list was last built: at most every TICK, even in fast rounds.
@@ -206,8 +212,16 @@ pub fn init(cx: &mut App) {
         let (waker, mut woken) = futures::channel::mpsc::unbounded::<()>();
         cx.update(|cx| cx.global_mut::<Remote>().waker = Some(waker));
         loop {
-            let busy = cx.update(|cx| cx.global::<Remote>().last_input.is_some_and(|at| at.elapsed() < FAST_FOR));
-            let timer = cx.background_executor().timer(if busy { FAST_TICK } else { TICK });
+            let wait = cx.update(|cx| {
+                if cx.global::<Remote>().last_input.is_some_and(|at| at.elapsed() < FAST_FOR) {
+                    FAST_TICK
+                } else if hub(cx).is_some_and(|hub| hub.watching()) {
+                    WATCHED_TICK
+                } else {
+                    TICK
+                }
+            });
+            let timer = cx.background_executor().timer(wait);
             futures::select_biased! {
                 _ = woken.next() => {}
                 _ = futures::FutureExt::fuse(timer) => {}
@@ -1106,6 +1120,10 @@ fn tick(cx: &mut App) {
         remote.last_board = Some(std::time::Instant::now());
     }
     let watched = hub.watched();
+    // A screen the server dropped (its last page left) is copied afresh for the next page.
+    let held = hub.screens_held();
+    let mut marks = std::mem::take(&mut cx.global_mut::<Remote>().screen_marks);
+    marks.retain(|pane, _| held.contains(pane) && watched.contains(pane));
     let chats = if overview { hub.chats_asked() } else { Vec::new() };
     let mut board = board_due.then(board::Board::default);
     let (mut workspaces, mut sessions, mut automations) = (Vec::new(), Vec::new(), Vec::new());
@@ -1128,12 +1146,14 @@ fn tick(cx: &mut App) {
                 board.merge(wb.remote_board(cx));
             }
             for pane in &watched {
-                if let Some(screen) = wb.remote_screen(*pane, cx) {
+                if let Some((mark, screen)) = wb.remote_screen(*pane, marks.get(pane).copied(), cx) {
+                    marks.insert(*pane, mark);
                     hub.publish_screen(*pane, screen);
                 }
             }
         });
     }
+    cx.global_mut::<Remote>().screen_marks = marks;
     if overview {
         fill_dev_servers(&mut workspaces, cx);
         hub.publish(workspaces, sessions, plugin_overview(&automations, cx));
