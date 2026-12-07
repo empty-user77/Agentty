@@ -22,6 +22,20 @@ const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(40);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Short, for asking many devices at once whether they run Agentty.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// A file sent there may be large, over a slow link.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// What the server takes: an image an agent reads (`/api/attach`), and a file into a workspace's
+/// folder (`/api/workspace/file`), by size and, for a file, by its name's extension.
+pub const IMAGE_MAX: u64 = 8 * 1024 * 1024;
+pub const FILE_MAX: u64 = 25 * 1024 * 1024;
+pub const FILE_TYPES: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "txt", "md", "csv", "json", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf",
+    "zip",
+];
+/// The longest file name it saves under, in characters.
+const FILE_NAME_MAX: usize = 70;
+/// A pull or a push there may take as long as its network does.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Larger answers than this are not read (a chat answer is capped well below).
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 /// The longest line of the live stream read.
@@ -63,6 +77,32 @@ pub fn normalize_url(input: &str) -> Option<String> {
 pub fn host_of(base: &str) -> &str {
     let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
     rest.rsplit_once(':').map_or(rest, |(host, _)| host)
+}
+
+/// `name` as the server saves a file under: its last part, short enough, with its extension kept.
+pub fn upload_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_start_matches('.');
+    if name.chars().count() <= FILE_NAME_MAX {
+        return name.to_string();
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if extension.chars().count() <= 8 => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    let room = FILE_NAME_MAX.saturating_sub(extension.chars().count());
+    format!("{}{extension}", stem.chars().take(room).collect::<String>())
+}
+
+/// `value` as one value of a query string.
+fn query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// What went wrong talking to the server.
@@ -228,6 +268,34 @@ impl Client {
     /// A workspace action: `{"workspace": id, "action": "wake" | "sleep" | "new" | "close", ...}`.
     pub fn workspace(&self, body: &Value) -> Result<Value, Error> {
         answer(self.post("/api/workspace").send_string(&body.to_string()))
+    }
+
+    /// Sends an image (PNG, JPEG, GIF or WebP, by its bytes) for the agent in `pane` to read, and
+    /// gives the path it was saved at there.
+    pub fn attach(&self, pane: u64, bytes: &[u8]) -> Result<String, Error> {
+        // Raw bytes: the JSON content type is what the server's same-origin check asks for.
+        let value = answer(self.post(&format!("/api/attach?pane={pane}")).timeout(UPLOAD_TIMEOUT).send_bytes(bytes))?;
+        value["path"].as_str().map(str::to_string).ok_or_else(|| Error::Status(200, "no path".into()))
+    }
+
+    /// Sends a file into a workspace's folder there, and gives its path inside that folder.
+    pub fn workspace_file(&self, workspace: u64, name: &str, bytes: &[u8]) -> Result<String, Error> {
+        let path = format!("/api/workspace/file?workspace={workspace}&name={}", query_value(&upload_name(name)));
+        let value = answer(self.post(&path).timeout(UPLOAD_TIMEOUT).send_bytes(bytes))?;
+        value["path"].as_str().map(str::to_string).ok_or_else(|| Error::Status(200, "no path".into()))
+    }
+
+    /// The repository a terminal there works in, as its branch menu shows it.
+    pub fn git(&self, pane: u64) -> Result<GitState, Error> {
+        let value = answer(self.get(&self.agent, &format!("/api/git?pane={pane}")).call())?;
+        serde_json::from_value(value).map_err(|_| Error::Status(200, "not understood".into()))
+    }
+
+    /// `{"pane": id, "action": "pull" | "push" | "checkout" | "create", "name": branch, "remote": bool}`
+    /// in that repository. A refusal of git's is an answer (`ok: false`), not an error.
+    pub fn git_action(&self, body: &Value) -> Result<GitAnswer, Error> {
+        let value = answer(self.post("/api/git").timeout(GIT_TIMEOUT).send_string(&body.to_string()))?;
+        serde_json::from_value(value).map_err(|_| Error::Status(200, "not understood".into()))
     }
 
     /// The conversation of a chat pane; `None` when it is still the one `rev` named.
@@ -565,6 +633,9 @@ pub struct Overview {
     pub sessions: Vec<Session>,
     #[serde(default)]
     pub windows: Vec<Window>,
+    /// How many live streams this sign-in may hold; a server from before it said gives four.
+    #[serde(default)]
+    pub streams: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -600,8 +671,50 @@ pub struct Tab {
     pub active_pane: u64,
     #[serde(default)]
     pub panes: Vec<u64>,
+    /// How the panes are split; a server from before it told lists them only.
+    #[serde(default)]
+    pub layout: Option<Layout>,
     #[serde(default)]
     pub chat: Option<ChatTab>,
+}
+
+/// A tab's split: a pane, or panes and splits side by side (or stacked, `down`), each with its
+/// share of the room.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Layout {
+    Pane(u64),
+    Split {
+        #[serde(default)]
+        down: bool,
+        #[serde(default)]
+        sizes: Vec<f32>,
+        children: Vec<Layout>,
+    },
+}
+
+impl Layout {
+    /// This layout with only the panes of `shown`: a split left with one part becomes that part.
+    pub fn only(&self, shown: &[u64]) -> Option<Layout> {
+        match self {
+            Layout::Pane(pane) => shown.contains(pane).then(|| self.clone()),
+            Layout::Split { down, sizes, children } => {
+                let mut kept = Vec::new();
+                let mut kept_sizes = Vec::new();
+                for (index, child) in children.iter().enumerate() {
+                    if let Some(child) = child.only(shown) {
+                        kept.push(child);
+                        kept_sizes.push(sizes.get(index).copied().filter(|s| s.is_finite() && *s > 0.).unwrap_or(1.));
+                    }
+                }
+                match kept.len() {
+                    0 => None,
+                    1 => kept.pop(),
+                    _ => Some(Layout::Split { down: *down, sizes: kept_sizes, children: kept }),
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -640,10 +753,63 @@ pub struct Session {
     pub unread: bool,
     #[serde(default)]
     pub asks: Option<String>,
+    /// The branch it works on, whether changes wait to be committed, and commits not pushed yet.
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default)]
+    pub ahead: Option<u32>,
     #[serde(default, rename = "chatCapable")]
     pub chat_capable: bool,
     #[serde(default, rename = "chatView")]
     pub chat_view: bool,
+}
+
+/// A repository there, as the branch menu shows it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitState {
+    /// The terminal is in a repository at all.
+    pub repo: bool,
+    pub branch: Option<String>,
+    /// The branch is on the remote.
+    pub upstream: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    pub dirty: bool,
+    pub branches: Vec<GitBranch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitBranch {
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+}
+
+/// What a pull, push or switch there came to.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitAnswer {
+    pub ok: bool,
+    /// What git said, when it refused.
+    pub error: Option<String>,
+    /// A pull refused because the branch and its upstream went different ways.
+    pub diverged: bool,
+    pub pulled: Option<GitPulled>,
+    /// The repository afterwards.
+    pub state: Option<GitState>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitPulled {
+    pub commits: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -760,6 +926,36 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_sent_under_a_name_the_server_takes() {
+        assert_eq!(upload_name("/Users/someone/Desktop/shot 1.png"), "shot 1.png");
+        assert_eq!(upload_name(".hidden.txt"), "hidden.txt", "no hidden name");
+        let long = format!("{}.pdf", "가".repeat(100));
+        let sent = upload_name(&long);
+        assert_eq!(sent.chars().count(), 70);
+        assert!(sent.ends_with(".pdf"), "the extension says what it is");
+        assert_eq!(query_value("보고서 1.pdf"), "%EB%B3%B4%EA%B3%A0%EC%84%9C%201.pdf");
+        assert_eq!(query_value("a&b=c#d.txt"), "a%26b%3Dc%23d.txt");
+    }
+
+    #[test]
+    fn a_layout_keeps_only_what_is_shown() {
+        let layout: Layout =
+            serde_json::from_str(r#"{"down":false,"sizes":[0.5,0.5],"children":[1,{"down":true,"sizes":[0.3,0.7],"children":[2,3]}]}"#)
+                .unwrap();
+        assert_eq!(layout.only(&[1, 2, 3]), Some(layout.clone()));
+        // The stacked half loses a pane and becomes the other one; the shares that remain stay.
+        assert_eq!(
+            layout.only(&[1, 3]),
+            Some(Layout::Split { down: false, sizes: vec![0.5, 0.5], children: vec![Layout::Pane(1), Layout::Pane(3)] })
+        );
+        assert_eq!(layout.only(&[2]), Some(Layout::Pane(2)));
+        assert_eq!(layout.only(&[9]), None);
+        // An overview without one (an older server) still reads.
+        let tab: Tab = serde_json::from_str(r#"{"title":"t","panes":[1]}"#).unwrap();
+        assert_eq!(tab.layout, None);
+    }
 
     #[test]
     fn addresses_are_made_whole() {

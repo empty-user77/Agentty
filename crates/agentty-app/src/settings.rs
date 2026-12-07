@@ -834,6 +834,29 @@ pub struct RemoteSettings {
     /// Where remote mode opens: asked each time, in the window it is started from, or in a window
     /// of its own.
     pub mode_window: RemoteModeWindow,
+    /// Remote mode: how wide its workspace list is, dragged by its edge.
+    pub mode_sidebar_width: f32,
+    /// Remote mode: how its workspace list is ordered and filtered.
+    pub mode_list: RemoteModeList,
+}
+
+/// Remote mode's workspace list, as its options menu sets it. The other computer's own list is
+/// not changed by any of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteModeList {
+    /// By name within each group, instead of the order they have there.
+    pub by_name: bool,
+    pub awake_first: bool,
+    pub hide_sleeping: bool,
+    /// Leaves out workspaces on `main` / `master`.
+    pub hide_default_branch: bool,
+    /// The groups folded shut, by name (the newest `MAX_COLLAPSED` of them).
+    pub collapsed: Vec<String>,
+}
+
+impl RemoteModeList {
+    pub const MAX_COLLAPSED: usize = 64;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -865,6 +888,8 @@ impl Default for RemoteSettings {
             certificates: Vec::new(),
             servers: Vec::new(),
             mode_window: RemoteModeWindow::Ask,
+            mode_sidebar_width: 248.,
+            mode_list: RemoteModeList::default(),
         }
     }
 }

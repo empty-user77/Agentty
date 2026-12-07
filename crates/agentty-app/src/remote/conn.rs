@@ -93,6 +93,28 @@ impl Listener {
         }
     }
 
+    /// Waits up to `wait` for a connection to come in, so `accept` is asked the moment one does
+    /// (every key typed on a page is a connection of its own) and seldom while none does.
+    pub fn wait(&self, wait: Duration) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = match self {
+                Listener::Tcp(listener) => listener.as_raw_fd(),
+                Listener::Unix(listener, _, _) => listener.as_raw_fd(),
+            };
+            let mut fds = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+            // SAFETY: one descriptor this listener owns, in a local array of length one.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, wait.as_millis().min(i32::MAX as u128) as i32) };
+            if ready < 0 {
+                // Interrupted or failing: never a busy loop.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        #[cfg(not(unix))]
+        std::thread::sleep(wait.min(Duration::from_millis(15)));
+    }
+
     /// The next connection: `Ok(None)` when none is waiting. A TCP connection from anywhere but
     /// this machine is dropped (the listener is on loopback, so none should come).
     pub fn accept(&self) -> std::io::Result<Option<Conn>> {

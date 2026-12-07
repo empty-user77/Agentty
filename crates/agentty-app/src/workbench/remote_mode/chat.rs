@@ -32,6 +32,8 @@ pub struct RemoteChat {
     error: Option<String>,
 }
 
+impl gpui::EventEmitter<super::terminal::PastedFiles> for RemoteChat {}
+
 impl RemoteChat {
     pub fn new(pane: u64, lead: bool, client: Arc<Client>, inputs: super::link::Inputs, cx: &mut Context<Self>) -> Self {
         // Polled while this view lives: it is dropped as soon as the pane leaves view.
@@ -61,14 +63,14 @@ impl RemoteChat {
             return composer.clone();
         }
         let composer = cx.new(|cx| {
-            let mut input = TextInput::new("", "", window, cx);
+            let mut input = TextInput::new("", "", window, cx).take_pasted_files();
             input.set_placeholder(t(cx, "remote_mode.message"), cx);
             input
         });
-        cx.subscribe(&composer, |this, _, event: &TextInputEvent, cx| {
-            if let TextInputEvent::Confirmed = event {
-                this.send(cx);
-            }
+        cx.subscribe(&composer, |this, _, event: &TextInputEvent, cx| match event {
+            TextInputEvent::Confirmed => this.send(cx),
+            TextInputEvent::PastedFiles(files) => cx.emit(super::terminal::PastedFiles(files.clone())),
+            _ => {}
         })
         .detach();
         self.composer = Some(composer.clone());
@@ -97,6 +99,19 @@ impl RemoteChat {
                 }
             }
         }
+    }
+
+    /// Puts `text` at the end of what is being written: the path of a file just sent there.
+    pub fn add_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(composer) = self.composer.clone() else { return };
+        composer.update(cx, |input, cx| {
+            let mut written = input.text().to_string();
+            if !written.is_empty() && !written.ends_with(' ') {
+                written.push(' ');
+            }
+            written.push_str(text);
+            input.set_text(written, cx);
+        });
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

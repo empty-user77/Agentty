@@ -1749,7 +1749,7 @@ impl Workbench {
                             }),
                         ))
                         // Where remote mode opens: asked each time, this window, or a window of its own.
-                        .when(prefs.remote.feature, |d| {
+                        .map(|d| {
                             use crate::settings::RemoteModeWindow;
                             let current = prefs.remote.mode_window;
                             let choice = |id: &'static str, key: &'static str, value: RemoteModeWindow| {

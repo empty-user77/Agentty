@@ -1653,7 +1653,7 @@ impl Workbench {
     pub fn drop_files_at(&mut self, position: (f32, f32), paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         // In remote mode the local terminals aren't on screen: nothing dropped goes to them.
         if self.remote_mode_active() {
-            self.remote_mode_drop(paths, window, cx);
+            self.remote_mode_drop(gpui::point(px(position.0), px(position.1)), paths, window, cx);
             return;
         }
         let point = gpui::point(px(position.0), px(position.1));

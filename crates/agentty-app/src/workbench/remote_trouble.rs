@@ -14,12 +14,12 @@ use gpui::{div, prelude::*, ClickEvent, Context, Div, Window};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const TAILSCALE_DOWNLOAD: &str = "https://tailscale.com/download";
-const TAILSCALE_MACHINES: &str = "https://login.tailscale.com/admin/machines";
+pub(super) const TAILSCALE_DOWNLOAD: &str = "https://tailscale.com/download";
+pub(super) const TAILSCALE_MACHINES: &str = "https://login.tailscale.com/admin/machines";
 /// System Settings → General → Login Items & Extensions.
 const MAC_EXTENSIONS: &str = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
 /// System Settings → Users & Groups.
-const MAC_USERS: &str = "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension";
+pub(super) const MAC_USERS: &str = "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension";
 /// On Linux, what lets this account use `tailscale serve` and `cert` without sudo.
 const LINUX_OPERATOR: &str = "sudo tailscale set --operator=$USER";
 /// How often the open page looks while something is wrong.
@@ -29,7 +29,7 @@ const QUIET_LOOKS: u32 = 5;
 
 /// The way out of a trouble.
 #[derive(Debug, Clone, PartialEq)]
-enum Fix {
+pub(super) enum Fix {
     Download,
     OpenApp,
     Open(String),
@@ -42,7 +42,7 @@ enum Fix {
 }
 
 /// (what is wrong, how to fix it, the button that does it) on `os`.
-fn guidance(status: &Status, os: &str) -> (&'static str, &'static str, Fix) {
+pub(super) fn guidance(status: &Status, os: &str) -> (&'static str, &'static str, Fix) {
     let linux = os == "linux";
     let app = |fix: &'static str| if linux { Fix::Copy(fix) } else { Fix::OpenApp };
     if !status.installed {

@@ -127,10 +127,19 @@ impl Workbench {
         }
     }
 
-    /// Files dropped on the window in remote mode: a picture of a QR code on the connect page;
-    /// nothing ever goes to a local terminal from here.
-    pub(super) fn remote_mode_drop(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    /// Files dropped on the window in remote mode: sent to the other computer's pane under them,
+    /// or a picture of a QR code on the connect page; nothing ever goes to a local terminal from here.
+    pub(super) fn remote_mode_drop(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(view) = self.remote_mode.view.clone() else { return };
+        if view.update(cx, |view, cx| view.drop_files(at, paths.to_vec(), cx)) {
+            return;
+        }
         if let Some(path) = paths.iter().find(|p| view::is_picture(p)).cloned() {
             view.update(cx, |view, cx| view.take_picture(path, window, cx));
         }
@@ -170,10 +179,9 @@ impl Workbench {
     }
 
     /// The local status bar's way into remote mode, saying which server it is connected to.
+    /// There whether or not this computer's own remote access is in use: connecting to another
+    /// Agentty needs nothing served from here.
     pub(super) fn render_remote_mode_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !settings(cx).remote.feature {
-            return None;
-        }
         let link = self.remote_mode.view.as_ref().map(|v| v.read(cx).link()).or_else(|| window::link(cx));
         let connected = link.and_then(|link| match link {
             Link::Live(name) | Link::Offline(name) => Some(name),
