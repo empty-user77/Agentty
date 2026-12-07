@@ -111,6 +111,12 @@ struct Layout {
     cursor: Option<(usize, usize)>,
 }
 
+/// Files pasted into a pane (copied files, or a copied image written out as one): the view sends
+/// them to the other computer.
+pub struct PastedFiles(pub Vec<std::path::PathBuf>);
+
+impl gpui::EventEmitter<PastedFiles> for RemoteTerminal {}
+
 impl RemoteTerminal {
     pub fn new(pane: u64, inputs: Inputs, cx: &mut Context<Self>) -> Self {
         RemoteTerminal {
@@ -201,6 +207,14 @@ impl RemoteTerminal {
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
+        let files = crate::platform::drops::pasted_paths(cx);
+        // Text with a picture of it beside it (cells copied from a spreadsheet) is the text.
+        let text_too = crate::platform::drops::is_written_image(&files)
+            && cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|text| !text.trim().is_empty());
+        if !files.is_empty() && !text_too {
+            cx.emit(PastedFiles(files));
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
         if text.is_empty() {
             return;

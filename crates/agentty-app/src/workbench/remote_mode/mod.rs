@@ -127,10 +127,19 @@ impl Workbench {
         }
     }
 
-    /// Files dropped on the window in remote mode: a picture of a QR code on the connect page;
-    /// nothing ever goes to a local terminal from here.
-    pub(super) fn remote_mode_drop(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    /// Files dropped on the window in remote mode: sent to the other computer's pane under them,
+    /// or a picture of a QR code on the connect page; nothing ever goes to a local terminal from here.
+    pub(super) fn remote_mode_drop(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(view) = self.remote_mode.view.clone() else { return };
+        if view.update(cx, |view, cx| view.drop_files(at, paths.to_vec(), cx)) {
+            return;
+        }
         if let Some(path) = paths.iter().find(|p| view::is_picture(p)).cloned() {
             view.update(cx, |view, cx| view.take_picture(path, window, cx));
         }

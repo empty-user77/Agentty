@@ -3,7 +3,7 @@
 
 use super::chat::RemoteChat;
 use super::link::{self, Found, Inputs, Msg, Refusal, Stream, Target};
-use super::terminal::RemoteTerminal;
+use super::terminal::{PastedFiles, RemoteTerminal};
 use agentty_bridge::remote_client::{
     Client, Error, GitAnswer, GitBranch, GitState, Layout, Overview, Session as RemoteSession, Tab, Workspace,
 };
@@ -130,6 +130,8 @@ pub struct RemoteView {
     options_open: bool,
     /// The menu a click outside just closed, and when.
     dismissed: Option<(&'static str, Instant)>,
+    /// Where each pane in view is on screen, for files dropped on one.
+    pane_bounds: Rc<std::cell::RefCell<HashMap<u64, Bounds<Pixels>>>>,
 }
 
 /// What a drag on an edge changes.
@@ -184,6 +186,51 @@ struct Session {
     notice: Option<String>,
     /// The branch menu, open under a pane's branch.
     git: Option<GitMenu>,
+    /// Files on their way to the other computer.
+    uploading: usize,
+}
+
+/// Files sent at once from one drop or paste.
+const MAX_UPLOADS: usize = 10;
+
+/// Why a file was not sent.
+enum UploadError {
+    Unsupported,
+    TooLarge,
+    Failed,
+}
+
+/// Sends `path` to the other computer: an image for the agent in `pane` to read, anything else
+/// the server takes into the folder of `workspace`. Gives its path there.
+fn upload(client: &Client, pane: u64, workspace: u64, path: &std::path::Path) -> Result<String, UploadError> {
+    use agentty_bridge::remote_client::{FILE_MAX, FILE_TYPES, IMAGE_MAX};
+    let meta = std::fs::metadata(path).map_err(|_| UploadError::Failed)?;
+    if !meta.is_file() {
+        return Err(UploadError::Unsupported);
+    }
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let image = matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") && meta.len() <= IMAGE_MAX;
+    if !image && !FILE_TYPES.contains(&extension.as_str()) {
+        return Err(UploadError::Unsupported);
+    }
+    if meta.len() > FILE_MAX {
+        return Err(UploadError::TooLarge);
+    }
+    let bytes = std::fs::read(path).map_err(|_| UploadError::Failed)?;
+    if image {
+        match client.attach(pane, &bytes) {
+            Ok(path) => return Ok(path),
+            // Not the image its name says: it goes as a file.
+            Err(Error::Status(415, _)) => {}
+            Err(_) => return Err(UploadError::Failed),
+        }
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    client.workspace_file(workspace, name, &bytes).map_err(|error| match error {
+        Error::Status(415, _) => UploadError::Unsupported,
+        Error::Status(413, _) => UploadError::TooLarge,
+        _ => UploadError::Failed,
+    })
 }
 
 /// A pane's branch menu: pull and push, and the repository's branches to switch to.
@@ -277,6 +324,7 @@ impl RemoteView {
             sidebar_width: settings(cx).remote.mode_sidebar_width,
             drag: None,
             options_open: false,
+            pane_bounds: Rc::default(),
             dismissed: None,
         };
         view.search(cx);
@@ -591,6 +639,7 @@ impl RemoteView {
             split_sizes: HashMap::new(),
             notice: None,
             git: None,
+            uploading: 0,
         });
         self.sync_streams(cx);
         self.focus_front(window, cx);
@@ -757,7 +806,9 @@ impl RemoteView {
             if shown && !session.terminals.contains_key(pane) {
                 let inputs = session.inputs.clone();
                 let pane = *pane;
-                session.terminals.insert(pane, cx.new(|cx| RemoteTerminal::new(pane, inputs, cx)));
+                let terminal = cx.new(|cx| RemoteTerminal::new(pane, inputs, cx));
+                cx.subscribe(&terminal, move |this, _, files: &PastedFiles, cx| this.attach(pane, files.0.clone(), cx)).detach();
+                session.terminals.insert(pane, terminal);
             }
         }
         session.chats.retain(|pane, _| chats.contains(pane) && shown);
@@ -767,7 +818,9 @@ impl RemoteView {
                 let lead =
                     session.overview.workspaces.iter().flat_map(|w| &w.tabs).any(|t| t.chat.as_ref().is_some_and(|c| c.lead == pane));
                 let inputs = session.inputs.clone();
-                session.chats.insert(pane, cx.new(|cx| RemoteChat::new(pane, lead, client, inputs, cx)));
+                let chat = cx.new(|cx| RemoteChat::new(pane, lead, client, inputs, cx));
+                cx.subscribe(&chat, move |this, _, files: &PastedFiles, cx| this.attach(pane, files.0.clone(), cx)).detach();
+                session.chats.insert(pane, chat);
             }
         }
     }
@@ -881,6 +934,72 @@ impl RemoteView {
             LaunchTo::Down if self.split_target().is_some() => self.split(tool, true, cx),
             _ => self.workspace_action(json!({ "workspace": workspace, "action": "new", "tool": tool }), cx),
         }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Files sent to the other computer
+    // -----------------------------------------------------------------------------------------
+
+    /// Files dropped on the window at `at`: sent to the pane under it, or the focused one.
+    /// Whether there was a session to take them.
+    pub fn drop_files(&mut self, at: Point<Pixels>, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.session.as_ref() else { return false };
+        let shown = shown_panes(session);
+        let under =
+            self.pane_bounds.borrow().iter().find(|(pane, bounds)| shown.contains(pane) && bounds.contains(&at)).map(|(pane, _)| *pane);
+        let Some(pane) = under.or(session.focused.filter(|pane| shown.contains(pane))).or(shown.first().copied()) else { return true };
+        self.attach(pane, paths, cx);
+        true
+    }
+
+    /// Sends `paths` to the other computer and writes where they were saved there into `pane`:
+    /// typed into a terminal as a dropped file's path is, or put into a chat's message.
+    fn attach(&mut self, pane: u64, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_mut() else { return };
+        let Some(workspace) = session.overview.sessions.iter().find(|s| s.pane == pane).map(|s| s.workspace_id) else { return };
+        let paths: Vec<_> = paths.into_iter().take(MAX_UPLOADS).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let client = session.client.clone();
+        session.uploading += paths.len();
+        session.notice = None;
+        cx.spawn(async move |this, cx| {
+            for path in paths {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let client = client.clone();
+                let result = cx.background_executor().spawn(async move { upload(&client, pane, workspace, &path) }).await;
+                if this.update(cx, |view, cx| view.attached(pane, &name, result, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn attached(&mut self, pane: u64, name: &str, result: Result<String, UploadError>, cx: &mut Context<Self>) {
+        let failed = result.as_ref().err().map(|error| {
+            let key = match error {
+                UploadError::Unsupported => "remote_mode.upload_unsupported",
+                UploadError::TooLarge => "remote_mode.upload_too_large",
+                UploadError::Failed => "remote_mode.upload_failed",
+            };
+            tf(cx, key, &[("name", name)])
+        });
+        let Some(session) = self.session.as_mut() else { return };
+        session.uploading = session.uploading.saturating_sub(1);
+        match result {
+            Ok(path) => {
+                let text = format!("{} ", crate::launch::shell_quote(&path));
+                match session.chats.get(&pane).filter(|_| shows_chat(session, pane)).cloned() {
+                    Some(chat) => chat.update(cx, |chat, cx| chat.add_text(&text, cx)),
+                    None => session.inputs.send(agentty_bridge::remote_client::Input::Text { pane, text }),
+                }
+            }
+            Err(_) => session.notice = failed,
+        }
+        cx.notify();
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2376,6 +2495,8 @@ impl RemoteView {
     fn render_panes(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(session) = self.session.as_ref() else { return div().into_any_element() };
         let notice = session.notice.clone();
+        let uploading = session.uploading > 0;
+        self.pane_bounds.borrow_mut().clear();
         let center = |content: AnyElement| {
             div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap_3().child(content).into_any_element()
         };
@@ -2437,9 +2558,21 @@ impl RemoteView {
                 pane,
                 div()
                     .id(("remote-pane", pane))
+                    .relative()
                     .size_full()
                     .flex()
                     .flex_col()
+                    .child({
+                        let bounds = self.pane_bounds.clone();
+                        gpui::canvas(
+                            move |at, _, _| {
+                                bounds.borrow_mut().insert(pane, at);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.focus_pane(pane, window, cx)))
                     .child(
                         div()
@@ -2554,6 +2687,20 @@ impl RemoteView {
             .flex()
             .flex_col()
             .when_some(notice, |d, notice| d.child(div().px_3().py_1().t_small().text_color(hex(Chrome::WARNING)).child(notice)))
+            .when(uploading, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .t_small()
+                        .text_color(hex(Chrome::MUTED))
+                        .child(crate::ui::spinner(crate::ui::IconSize::INLINE, hex(Chrome::MUTED)))
+                        .child(t(cx, "remote_mode.uploading")),
+                )
+            })
             // Panes of the split past those in view: one click brings one in.
             .when(!hidden.is_empty(), |d| {
                 d.child(

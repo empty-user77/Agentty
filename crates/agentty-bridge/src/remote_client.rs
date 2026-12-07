@@ -22,6 +22,18 @@ const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(40);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Short, for asking many devices at once whether they run Agentty.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// A file sent there may be large, over a slow link.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+/// What the server takes: an image an agent reads (`/api/attach`), and a file into a workspace's
+/// folder (`/api/workspace/file`), by size and, for a file, by its name's extension.
+pub const IMAGE_MAX: u64 = 8 * 1024 * 1024;
+pub const FILE_MAX: u64 = 25 * 1024 * 1024;
+pub const FILE_TYPES: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "txt", "md", "csv", "json", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf",
+    "zip",
+];
+/// The longest file name it saves under, in characters.
+const FILE_NAME_MAX: usize = 70;
 /// A pull or a push there may take as long as its network does.
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Larger answers than this are not read (a chat answer is capped well below).
@@ -65,6 +77,32 @@ pub fn normalize_url(input: &str) -> Option<String> {
 pub fn host_of(base: &str) -> &str {
     let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
     rest.rsplit_once(':').map_or(rest, |(host, _)| host)
+}
+
+/// `name` as the server saves a file under: its last part, short enough, with its extension kept.
+pub fn upload_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_start_matches('.');
+    if name.chars().count() <= FILE_NAME_MAX {
+        return name.to_string();
+    }
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if extension.chars().count() <= 8 => (stem, format!(".{extension}")),
+        _ => (name, String::new()),
+    };
+    let room = FILE_NAME_MAX.saturating_sub(extension.chars().count());
+    format!("{}{extension}", stem.chars().take(room).collect::<String>())
+}
+
+/// `value` as one value of a query string.
+fn query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// What went wrong talking to the server.
@@ -230,6 +268,21 @@ impl Client {
     /// A workspace action: `{"workspace": id, "action": "wake" | "sleep" | "new" | "close", ...}`.
     pub fn workspace(&self, body: &Value) -> Result<Value, Error> {
         answer(self.post("/api/workspace").send_string(&body.to_string()))
+    }
+
+    /// Sends an image (PNG, JPEG, GIF or WebP, by its bytes) for the agent in `pane` to read, and
+    /// gives the path it was saved at there.
+    pub fn attach(&self, pane: u64, bytes: &[u8]) -> Result<String, Error> {
+        // Raw bytes: the JSON content type is what the server's same-origin check asks for.
+        let value = answer(self.post(&format!("/api/attach?pane={pane}")).timeout(UPLOAD_TIMEOUT).send_bytes(bytes))?;
+        value["path"].as_str().map(str::to_string).ok_or_else(|| Error::Status(200, "no path".into()))
+    }
+
+    /// Sends a file into a workspace's folder there, and gives its path inside that folder.
+    pub fn workspace_file(&self, workspace: u64, name: &str, bytes: &[u8]) -> Result<String, Error> {
+        let path = format!("/api/workspace/file?workspace={workspace}&name={}", query_value(&upload_name(name)));
+        let value = answer(self.post(&path).timeout(UPLOAD_TIMEOUT).send_bytes(bytes))?;
+        value["path"].as_str().map(str::to_string).ok_or_else(|| Error::Status(200, "no path".into()))
     }
 
     /// The repository a terminal there works in, as its branch menu shows it.
@@ -873,6 +926,18 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_sent_under_a_name_the_server_takes() {
+        assert_eq!(upload_name("/Users/someone/Desktop/shot 1.png"), "shot 1.png");
+        assert_eq!(upload_name(".hidden.txt"), "hidden.txt", "no hidden name");
+        let long = format!("{}.pdf", "가".repeat(100));
+        let sent = upload_name(&long);
+        assert_eq!(sent.chars().count(), 70);
+        assert!(sent.ends_with(".pdf"), "the extension says what it is");
+        assert_eq!(query_value("보고서 1.pdf"), "%EB%B3%B4%EA%B3%A0%EC%84%9C%201.pdf");
+        assert_eq!(query_value("a&b=c#d.txt"), "a%26b%3Dc%23d.txt");
+    }
 
     #[test]
     fn a_layout_keeps_only_what_is_shown() {
