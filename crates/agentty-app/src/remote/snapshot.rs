@@ -125,6 +125,13 @@ pub struct SessionInfo {
     pub last_activity_ms: u64,
     /// What a permission request or a question asks, when the agent said.
     pub asks: Option<String>,
+    /// The branch its bar shows, with whether changes wait to be committed and how many commits
+    /// wait to be pushed (`None`: the branch is not on the remote yet).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub dirty: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u32>,
     /// It runs an agent the chat view supports, and its conversation can be read (`/api/chat`).
     #[serde(rename = "chatCapable")]
     pub chat_capable: bool,

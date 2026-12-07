@@ -86,6 +86,15 @@ const MAX_SKILL_TEXT: usize = 200;
 const MAX_FOLLOWS: usize = 6;
 /// Transcripts being read now (see [`MAX_CHAT_READS`]).
 static CHAT_READS: AtomicUsize = AtomicUsize::new(0);
+/// Git asked or run for the pages at once, what a page may have it do in a minute, and how much
+/// of a repository's branches one answer lists.
+const MAX_GIT_RUNS: usize = 2;
+static GIT_RUNS: AtomicUsize = AtomicUsize::new(0);
+const MAX_GIT_ACTIONS: usize = 30;
+const GIT_ACTION_WINDOW: Duration = Duration::from_secs(60);
+const MAX_GIT_BRANCHES: usize = 400;
+const MAX_BRANCH_NAME: usize = 200;
+const MAX_GIT_ERROR: usize = 400;
 const LOG_LEN: usize = 50;
 
 const INDEX_HTML: &str = include_str!("../../assets/remote/index.html");
@@ -163,6 +172,8 @@ pub enum Command {
     Split { workspace: u64, pane: u64, kind: PaneKind, down: bool },
     /// The tab holding `pane` closed, with all its splits. It can be reopened from the closed tabs.
     CloseTab { workspace: u64, pane: u64 },
+    /// Git was run for `pane`'s repository from a page: its bar reads the branch again.
+    GitChanged { pane: u64 },
     /// A new workspace in a folder under the remote folder (checked), with a shell or an agent,
     /// listed under `group` (made if there is none) when one is given, and named `title` when one is given.
     /// In window `window` when the page chose one, else the first that takes it.
@@ -235,6 +246,7 @@ impl Command {
             | Command::Resize { pane, .. }
             | Command::Scroll { pane, .. }
             | Command::Release { pane }
+            | Command::GitChanged { pane }
             | Command::Stop { pane }
             | Command::Choice { pane, .. } => Some(*pane),
             Command::Wake { .. }
@@ -326,6 +338,8 @@ pub struct Hub {
     streams: Mutex<HashMap<String, usize>>,
     /// When the page last opened tabs, for `MAX_NEW_TABS`.
     new_tabs: Mutex<VecDeque<Instant>>,
+    /// When the page last had git do something, for `MAX_GIT_ACTIONS`.
+    git_actions: Mutex<VecDeque<Instant>>,
     /// Voice-to-text settings, or `None` when voice is off (no model set up). Read on every
     /// `/api/voice`.
     voice: RwLock<Option<VoiceConfig>>,
@@ -358,6 +372,19 @@ struct PluginBody {
 #[serde(deny_unknown_fields)]
 struct LoginBody {
     password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitBody {
+    pane: u64,
+    action: String,
+    /// For `checkout` and `create`: the branch.
+    #[serde(default)]
+    name: Option<String>,
+    /// For `checkout`: a branch of a remote (`origin/name`), checked out as a local one that tracks it.
+    #[serde(default)]
+    remote: bool,
 }
 
 #[derive(Deserialize)]
@@ -523,6 +550,7 @@ impl Hub {
             last_whois: Mutex::new(None),
             streams: Mutex::new(HashMap::new()),
             new_tabs: Mutex::new(VecDeque::new()),
+            git_actions: Mutex::new(VecDeque::new()),
             voice: RwLock::new(None),
             transcribing: AtomicUsize::new(0),
             chat_asked: Mutex::new(HashMap::new()),
@@ -1042,6 +1070,8 @@ impl Hub {
             ("GET", "/api/file") => Routed::Response(self.file(request)),
             ("GET", "/api/chat") => Routed::Response(self.chat(request)),
             ("GET", "/api/skills") => Routed::Response(self.skills(request)),
+            ("GET", "/api/git") => Routed::Response(self.git(request)),
+            ("POST", "/api/git") => Routed::Response(self.git_action(request)),
             ("GET", "/api/board") => Routed::Response(self.board(request, &config)),
             ("GET", "/api/sessions") => {
                 let voice = self.voice_available();
@@ -1214,6 +1244,96 @@ impl Hub {
             .collect();
         let mut answer = json!({ "items": items });
         chat::clean_value(&mut answer, &chat::home_text());
+        Response::json(200, &answer)
+    }
+
+    /// The folder a listed terminal works in, for git: absolute, or nothing is run.
+    fn git_dir(&self, pane: u64) -> Option<std::path::PathBuf> {
+        let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        view.sessions.iter().find(|s| s.pane == pane).map(|s| s.dir.clone())
+    }
+
+    /// The branch a listed terminal is on, what waits to be pulled and pushed, and the
+    /// repository's branches: what the branch menu of the app shows.
+    fn git(&self, request: &Request) -> Response {
+        let Some(pane) = request.query_param("pane").and_then(|p| p.parse::<u64>().ok()) else {
+            return Response::json(400, &json!({ "error": "bad request" }));
+        };
+        let Some(dir) = self.git_dir(pane) else { return Response::json(404, &json!({ "error": "no such session" })) };
+        let Some(_slot) = Slot::take(&GIT_RUNS, MAX_GIT_RUNS) else {
+            return Response::json(429, &json!({ "error": "busy" }));
+        };
+        match git_repo(&dir) {
+            Some(repo) => Response::json(200, &git_state(&repo)),
+            None => Response::json(200, &json!({ "repo": false })),
+        }
+    }
+
+    fn take_git_action(&self) -> bool {
+        let mut run = self.git_actions.lock().unwrap_or_else(|e| e.into_inner());
+        while run.front().is_some_and(|at| at.elapsed() >= GIT_ACTION_WINDOW) {
+            run.pop_front();
+        }
+        if run.len() >= MAX_GIT_ACTIONS {
+            return false;
+        }
+        run.push_back(Instant::now());
+        true
+    }
+
+    /// `pull` (fast-forward only), `push`, `checkout` of a branch the repository has, or `create`
+    /// of a new one, in a listed terminal's repository: the branch menu's buttons. Nothing else of
+    /// git is reachable from here, and a name never reaches git as an option.
+    fn git_action(&self, request: &Request) -> Response {
+        let bad = || Response::json(400, &json!({ "error": "bad request" }));
+        let Ok(body) = serde_json::from_slice::<GitBody>(&request.body) else { return bad() };
+        let named = matches!(body.action.as_str(), "checkout" | "create");
+        if !matches!(body.action.as_str(), "pull" | "push" | "checkout" | "create") || body.name.is_some() != named {
+            return bad();
+        }
+        if body.remote && body.action != "checkout" {
+            return bad();
+        }
+        let name = body.name.unwrap_or_default();
+        if named && (name.is_empty() || name.len() > MAX_BRANCH_NAME || name.starts_with('-') || name.chars().any(char::is_control)) {
+            return bad();
+        }
+        let Some(dir) = self.git_dir(body.pane) else { return Response::json(404, &json!({ "error": "no such session" })) };
+        let Some(repo) = git_repo(&dir) else { return Response::json(409, &json!({ "error": "no repository" })) };
+        if !self.take_git_action() {
+            return Response::json(429, &json!({ "error": "busy" }));
+        }
+        let Some(_slot) = Slot::take(&GIT_RUNS, MAX_GIT_RUNS) else {
+            return Response::json(429, &json!({ "error": "busy" }));
+        };
+        use agentty_bridge::git;
+        let result = match body.action.as_str() {
+            "pull" => git::pull(&repo).map(Some),
+            "push" => git::status(&repo).and_then(|status| match status.branch {
+                Some(branch) => git::push(&repo, &branch, status.upstream.is_some()).map(|()| None),
+                None => Err(anyhow::anyhow!("detached HEAD")),
+            }),
+            "checkout" => {
+                // Only a branch the repository lists: never a commit, a tag or a path.
+                let known = git::branches(&repo).unwrap_or_default().iter().any(|b| b.name == name && b.remote == body.remote);
+                if !known {
+                    return Response::json(404, &json!({ "error": "no such branch" }));
+                }
+                git::checkout(&repo, &name, body.remote).map(|()| None)
+            }
+            _ => git::create_branch(&repo, &name).map(|()| None),
+        };
+        let _ = self.queue(Command::GitChanged { pane: body.pane });
+        let answer = match result {
+            Ok(pulled) => json!({ "ok": true, "pulled": pulled, "state": git_state(&repo) }),
+            Err(err) => {
+                let said = err.to_string();
+                // What git said, as the app's own menu words it, without this Mac's home folder.
+                let mut error = json!(git::failure_reason(&said).chars().take(MAX_GIT_ERROR).collect::<String>());
+                chat::clean_value(&mut error, &chat::home_text());
+                json!({ "ok": false, "error": error, "diverged": git::is_diverged(&said), "state": git_state(&repo) })
+            }
+        };
         Response::json(200, &answer)
     }
 
@@ -1915,6 +2035,33 @@ impl Hub {
     }
 }
 
+/// The repository `dir` is in. A folder that is not absolute is never asked about: git would
+/// answer for wherever the app itself runs.
+fn git_repo(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    dir.is_absolute().then(|| agentty_bridge::git::repo_root(dir)).flatten()
+}
+
+/// A repository as the branch menu shows it.
+fn git_state(repo: &std::path::Path) -> serde_json::Value {
+    let status = agentty_bridge::git::status(repo).unwrap_or_default();
+    let branches: Vec<serde_json::Value> = agentty_bridge::git::branches(repo)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|branch| branch.name.len() <= MAX_BRANCH_NAME)
+        .take(MAX_GIT_BRANCHES)
+        .map(|branch| json!({ "name": branch.name, "remote": branch.remote, "current": branch.current }))
+        .collect();
+    json!({
+        "repo": true,
+        "branch": status.branch,
+        "upstream": status.upstream.is_some(),
+        "ahead": status.ahead,
+        "behind": status.behind,
+        "dirty": !status.files.is_empty(),
+        "branches": branches,
+    })
+}
+
 /// What the page lists: workspaces, terminals and plugins.
 fn overview(view: &View, voice: bool) -> serde_json::Value {
     // `manage`: this Mac takes `sleep`, `close` and `trash`; `pluginSwitch`: it turns plugins on and
@@ -2287,6 +2434,9 @@ mod tests {
             elapsed: Some(3),
             last_activity_ms: 0,
             asks: None,
+            branch: None,
+            dirty: false,
+            ahead: None,
             chat_capable: false,
             chat_view: false,
             chat_source: None,
@@ -2722,6 +2872,80 @@ mod tests {
             send(&hub, &Req::post("/api/workspace", json!({ "workspace": 3, "action": "split", "pane": 10, "tool": "shell" })).raw()).0;
         assert_eq!(anonymous, 401, "needs a session");
         hub.shutdown();
+    }
+
+    #[test]
+    fn git_is_a_listed_terminals_own_and_takes_only_branches() {
+        let base = std::env::temp_dir().join(format!("agentty-remote-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("repo")).unwrap();
+        std::fs::create_dir_all(base.join("plain")).unwrap();
+        let base = base.canonicalize().unwrap();
+        let repo = base.join("repo");
+        let run = |args: &[&str]| {
+            let done = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output().expect("git");
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        run(&["init", "-q", "-b", "trunk"]);
+        run(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "first"]);
+        run(&["branch", "other"]);
+        run(&["tag", "v1"]);
+        let hub = hub("secret-password");
+        let inside = SessionInfo { dir: repo.clone(), ..session(7) };
+        let outside = SessionInfo { dir: base.join("plain"), ..session(8) };
+        hub.publish(Vec::new(), vec![inside, outside, session(9)], Vec::new());
+        let cookie = sign_in(&hub, "secret-password");
+        let get = |path: &str| send(&hub, &Req { cookie: Some(cookie.clone()), ..Req::get(path) }.raw());
+        let act = |body: serde_json::Value| {
+            let (status, _, body) = send(&hub, &Req { cookie: Some(cookie.clone()), ..Req::post("/api/git", body) }.raw());
+            (status, serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default())
+        };
+
+        assert_eq!(get("/api/git").0, 400, "which pane?");
+        assert_eq!(get("/api/git?pane=99").0, 404, "a pane the page is not shown");
+        assert_eq!(send(&hub, &Req::get("/api/git?pane=7").raw()).0, 401, "needs a session");
+        assert!(get("/api/git?pane=8").2.contains(r#""repo":false"#), "a folder outside any repository");
+        assert!(get("/api/git?pane=9").2.contains(r#""repo":false"#), "no folder: git is never asked where the app runs");
+        let state: serde_json::Value = serde_json::from_str(&get("/api/git?pane=7").2).unwrap();
+        assert_eq!(state["branch"], "trunk");
+        assert_eq!(state["upstream"], false);
+        let names: Vec<&str> = state["branches"].as_array().unwrap().iter().filter_map(|b| b["name"].as_str()).collect();
+        assert!(names.contains(&"trunk") && names.contains(&"other") && !names.contains(&"v1"), "{names:?}");
+
+        assert_eq!(act(json!({ "pane": 7, "action": "reset" })).0, 400, "only the menu's four");
+        assert_eq!(act(json!({ "pane": 7, "action": "pull", "name": "other" })).0, 400, "a pull takes no name");
+        assert_eq!(act(json!({ "pane": 7, "action": "checkout" })).0, 400, "which branch?");
+        assert_eq!(act(json!({ "pane": 7, "action": "checkout", "name": "--orphan" })).0, 400, "never an option");
+        assert_eq!(act(json!({ "pane": 7, "action": "create", "name": "-f" })).0, 400);
+        assert_eq!(act(json!({ "pane": 7, "action": "create", "name": "x", "remote": true })).0, 400);
+        assert_eq!(act(json!({ "pane": 7, "action": "pull", "args": ["--force"] })).0, 400, "nothing else is taken");
+        assert_eq!(act(json!({ "pane": 99, "action": "pull" })).0, 404);
+        assert_eq!(act(json!({ "pane": 8, "action": "pull" })).0, 409, "no repository there");
+        assert_eq!(act(json!({ "pane": 9, "action": "pull" })).0, 409);
+        assert!(hub.take_commands().is_empty(), "nothing refused reached the app");
+        assert_eq!(act(json!({ "pane": 7, "action": "checkout", "name": "v1" })).0, 404, "a tag is no branch");
+        assert_eq!(act(json!({ "pane": 7, "action": "checkout", "name": "HEAD~0" })).0, 404);
+        let anonymous = send(&hub, &Req::post("/api/git", json!({ "pane": 7, "action": "pull" })).raw()).0;
+        assert_eq!(anonymous, 401, "needs a session");
+
+        let (status, switched) = act(json!({ "pane": 7, "action": "checkout", "name": "other" }));
+        assert_eq!((status, &switched["ok"], &switched["state"]["branch"]), (200, &json!(true), &json!("other")), "{switched}");
+        let (_, made) = act(json!({ "pane": 7, "action": "create", "name": "feature/new" }));
+        assert_eq!((&made["ok"], &made["state"]["branch"]), (&json!(true), &json!("feature/new")), "{made}");
+        let (_, refused) = act(json!({ "pane": 7, "action": "create", "name": "bad..name" }));
+        assert_eq!(refused["ok"], false, "{refused}");
+        let (status, pulled) = act(json!({ "pane": 7, "action": "pull" }));
+        assert_eq!((status, &pulled["ok"]), (200, &json!(false)), "nothing to pull from: {pulled}");
+        assert!(!pulled["error"].as_str().unwrap_or_default().contains(base.to_str().unwrap()), "no path of this Mac: {pulled}");
+        assert!(hub.take_commands().contains(&Command::GitChanged { pane: 7 }), "the app reads the branch again");
+        // A few a minute, however they end.
+        let mut last = 200;
+        for _ in 0..MAX_GIT_ACTIONS {
+            last = act(json!({ "pane": 7, "action": "checkout", "name": "trunk" })).0;
+        }
+        assert_eq!(last, 429);
+        hub.shutdown();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

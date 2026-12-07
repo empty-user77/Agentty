@@ -22,6 +22,8 @@ const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(40);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Short, for asking many devices at once whether they run Agentty.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// A pull or a push there may take as long as its network does.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Larger answers than this are not read (a chat answer is capped well below).
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 /// The longest line of the live stream read.
@@ -228,6 +230,19 @@ impl Client {
     /// A workspace action: `{"workspace": id, "action": "wake" | "sleep" | "new" | "close", ...}`.
     pub fn workspace(&self, body: &Value) -> Result<Value, Error> {
         answer(self.post("/api/workspace").send_string(&body.to_string()))
+    }
+
+    /// The repository a terminal there works in, as its branch menu shows it.
+    pub fn git(&self, pane: u64) -> Result<GitState, Error> {
+        let value = answer(self.get(&self.agent, &format!("/api/git?pane={pane}")).call())?;
+        serde_json::from_value(value).map_err(|_| Error::Status(200, "not understood".into()))
+    }
+
+    /// `{"pane": id, "action": "pull" | "push" | "checkout" | "create", "name": branch, "remote": bool}`
+    /// in that repository. A refusal of git's is an answer (`ok: false`), not an error.
+    pub fn git_action(&self, body: &Value) -> Result<GitAnswer, Error> {
+        let value = answer(self.post("/api/git").timeout(GIT_TIMEOUT).send_string(&body.to_string()))?;
+        serde_json::from_value(value).map_err(|_| Error::Status(200, "not understood".into()))
     }
 
     /// The conversation of a chat pane; `None` when it is still the one `rev` named.
@@ -685,10 +700,63 @@ pub struct Session {
     pub unread: bool,
     #[serde(default)]
     pub asks: Option<String>,
+    /// The branch it works on, whether changes wait to be committed, and commits not pushed yet.
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default)]
+    pub ahead: Option<u32>,
     #[serde(default, rename = "chatCapable")]
     pub chat_capable: bool,
     #[serde(default, rename = "chatView")]
     pub chat_view: bool,
+}
+
+/// A repository there, as the branch menu shows it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitState {
+    /// The terminal is in a repository at all.
+    pub repo: bool,
+    pub branch: Option<String>,
+    /// The branch is on the remote.
+    pub upstream: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    pub dirty: bool,
+    pub branches: Vec<GitBranch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitBranch {
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+}
+
+/// What a pull, push or switch there came to.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitAnswer {
+    pub ok: bool,
+    /// What git said, when it refused.
+    pub error: Option<String>,
+    /// A pull refused because the branch and its upstream went different ways.
+    pub diverged: bool,
+    pub pulled: Option<GitPulled>,
+    /// The repository afterwards.
+    pub state: Option<GitState>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct GitPulled {
+    pub commits: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

@@ -4,7 +4,9 @@
 use super::chat::RemoteChat;
 use super::link::{self, Found, Inputs, Msg, Refusal, Stream, Target};
 use super::terminal::RemoteTerminal;
-use agentty_bridge::remote_client::{Client, Error, Layout, Overview, Session as RemoteSession, Tab, Workspace};
+use agentty_bridge::remote_client::{
+    Client, Error, GitAnswer, GitBranch, GitState, Layout, Overview, Session as RemoteSession, Tab, Workspace,
+};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt;
 use gpui::{
@@ -36,6 +38,35 @@ fn max_shown(overview: &Overview) -> usize {
         0 => 3,
         streams => streams.saturating_sub(2).clamp(2, MAX_SHOWN_PANES),
     }
+}
+
+/// How a git action there ended, in words: what a pull brought, or what git refused it for.
+fn git_said(action: &str, answer: &GitAnswer, cx: &App) -> (bool, String) {
+    if !answer.ok {
+        let text = if answer.diverged {
+            t(cx, "git.pull_diverged").to_string()
+        } else {
+            answer.error.clone().filter(|text| !text.is_empty()).unwrap_or_else(|| "git".to_string())
+        };
+        return (false, text);
+    }
+    let text = match (action, answer.pulled) {
+        ("pull", Some(pulled)) if pulled.added + pulled.modified + pulled.deleted > 0 => tf(
+            cx,
+            "branch.pulled_changes",
+            &[
+                ("commits", &pulled.commits.to_string()),
+                ("files", &(pulled.added + pulled.modified + pulled.deleted).to_string()),
+                ("added", &pulled.added.to_string()),
+                ("modified", &pulled.modified.to_string()),
+                ("deleted", &pulled.deleted.to_string()),
+            ],
+        ),
+        ("pull", _) => t(cx, "branch.pulled").to_string(),
+        ("push", _) => t(cx, "branch.pushed").to_string(),
+        _ => String::new(),
+    };
+    (true, text)
 }
 
 /// The workspace list, dragged by its edge: never narrower than its names need, never so wide
@@ -151,6 +182,33 @@ struct Session {
     split_sizes: HashMap<Vec<u64>, Vec<f32>>,
     /// What a workspace action answered, when it failed.
     notice: Option<String>,
+    /// The branch menu, open under a pane's branch.
+    git: Option<GitMenu>,
+}
+
+/// A pane's branch menu: pull and push, and the repository's branches to switch to.
+struct GitMenu {
+    pane: u64,
+    /// The repository as last read there; `None` until the first answer.
+    state: Option<GitState>,
+    /// What is being done there now: `pull`, `push`, `checkout` or `create`.
+    busy: Option<&'static str>,
+    /// How the last one ended.
+    result: Option<(bool, String)>,
+    filter: Entity<TextInput>,
+    _watch: gpui::Subscription,
+}
+
+/// Branches of `state` matching what is typed, local ones first; and whether what is typed could
+/// be a new branch (no local branch has the name).
+fn branches_shown<'a>(state: &'a GitState, typed: &str) -> (Vec<&'a GitBranch>, bool) {
+    let typed = typed.trim();
+    let needle = typed.to_lowercase();
+    let mut shown: Vec<&GitBranch> =
+        state.branches.iter().filter(|b| needle.is_empty() || b.name.to_lowercase().contains(&needle)).collect();
+    shown.sort_by_key(|b| b.remote);
+    let new = !typed.is_empty() && !state.branches.iter().any(|b| !b.remote && b.name == typed);
+    (shown, new)
 }
 
 /// What the connect page's close button does.
@@ -532,6 +590,7 @@ impl RemoteView {
             await_split: None,
             split_sizes: HashMap::new(),
             notice: None,
+            git: None,
         });
         self.sync_streams(cx);
         self.focus_front(window, cx);
@@ -822,6 +881,126 @@ impl RemoteView {
             LaunchTo::Down if self.split_target().is_some() => self.split(tool, true, cx),
             _ => self.workspace_action(json!({ "workspace": workspace, "action": "new", "tool": tool }), cx),
         }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The branch menu
+    // -----------------------------------------------------------------------------------------
+
+    /// Opens the branch menu under `pane`'s branch, or closes it.
+    fn toggle_git(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.just_dismissed("git") {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else { return };
+        if session.git.take().is_some_and(|menu| menu.pane == pane) {
+            self.focus_front(window, cx);
+            return cx.notify();
+        }
+        let filter = cx.new(|cx| TextInput::localized("", "git.search_branches", window, cx));
+        let watch = cx.subscribe_in(&filter, window, |this, input, event: &TextInputEvent, window, cx| match event {
+            TextInputEvent::Changed => cx.notify(),
+            // Enter: the one branch left, or a new one by the name typed.
+            TextInputEvent::Confirmed => {
+                let typed = input.read(cx).text().trim().to_string();
+                let Some(state) = this.session.as_ref().and_then(|s| s.git.as_ref()).and_then(|menu| menu.state.clone()) else { return };
+                let (shown, new) = branches_shown(&state, &typed);
+                match shown.as_slice() {
+                    [only] => this.git_action("checkout", Some((only.name.clone(), only.remote)), window, cx),
+                    _ if new => this.git_action("create", Some((typed, false)), window, cx),
+                    _ => {}
+                }
+            }
+            TextInputEvent::Cancelled => this.close_git(window, cx),
+            _ => {}
+        });
+        window.focus(&filter.read(cx).focus_handle(cx), cx);
+        session.git = Some(GitMenu { pane, state: None, busy: None, result: None, filter, _watch: watch });
+        self.load_git(cx);
+        cx.notify();
+    }
+
+    fn close_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.as_mut().is_some_and(|session| session.git.take().is_some()) {
+            self.focus_front(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Reads the open menu's repository there.
+    fn load_git(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else { return };
+        let Some(pane) = session.git.as_ref().map(|menu| menu.pane) else { return };
+        let client = session.client.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.git(pane) }).await;
+            this.update(cx, |view, cx| {
+                let failed = result.as_ref().err().map(|error| view.describe(error, cx));
+                let Some(menu) = view.session.as_mut().and_then(|s| s.git.as_mut()).filter(|menu| menu.pane == pane) else { return };
+                match result {
+                    Ok(state) => menu.state = Some(state),
+                    Err(_) => menu.result = failed.map(|text| (false, text)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `pull`, `push`, `checkout` or `create` (the last two with a branch) in the open menu's
+    /// repository. One at a time.
+    fn git_action(&mut self, action: &'static str, branch: Option<(String, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_mut() else { return };
+        let client = session.client.clone();
+        let Some(menu) = session.git.as_mut().filter(|menu| menu.busy.is_none()) else { return };
+        // The branch it is on already: nothing to switch.
+        if action == "checkout"
+            && branch.as_ref().is_some_and(|(name, remote)| !remote && menu.state.as_ref().and_then(|s| s.branch.as_ref()) == Some(name))
+        {
+            return self.close_git(window, cx);
+        }
+        menu.busy = Some(action);
+        menu.result = None;
+        let pane = menu.pane;
+        let mut body = json!({ "pane": pane, "action": action });
+        if let Some((name, remote)) = branch {
+            body["name"] = json!(name);
+            if remote {
+                body["remote"] = json!(true);
+            }
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.git_action(&body) }).await;
+            this.update_in(cx, |view, window, cx| {
+                let said = match &result {
+                    Ok(answer) => git_said(action, answer, cx),
+                    Err(error) => (false, view.describe(error, cx)),
+                };
+                let Some(menu) = view.session.as_mut().and_then(|s| s.git.as_mut()).filter(|menu| menu.pane == pane) else {
+                    // The menu was closed meanwhile: a refusal is still said.
+                    if !said.0 {
+                        if let Some(session) = view.session.as_mut() {
+                            session.notice = Some(said.1);
+                        }
+                    }
+                    return cx.notify();
+                };
+                menu.busy = None;
+                if let Ok(GitAnswer { state: Some(state), .. }) = result {
+                    menu.state = Some(state);
+                }
+                // Switched: the menu did its work. Anything else stays to be read.
+                if said.0 && matches!(action, "checkout" | "create") {
+                    return view.close_git(window, cx);
+                }
+                menu.result = Some(said);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Whether `menu`'s button was clicked by the very click that just closed the menu.
@@ -1982,6 +2161,218 @@ impl RemoteView {
             .into_any_element()
     }
 
+    /// The open branch menu: the branch with pull and push, then the repository's branches.
+    fn render_git_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::ui::IconSize;
+        let menu = self.session.as_ref()?.git.as_ref()?;
+        let state = menu.state.as_ref();
+        let busy = menu.busy;
+        let (ahead, behind) = state.map(|s| (s.ahead, s.behind)).unwrap_or((0, 0));
+        let has_upstream = state.is_some_and(|s| s.upstream);
+        let on_branch = state.and_then(|s| s.branch.clone());
+        let button = |id: &'static str, glyph: &'static str, label: String, running: bool, enabled: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .py_1()
+                .rounded_md()
+                .t_small()
+                .bg(hex(0x2d2d30))
+                .when(crate::theme::is_light(), crate::ui::outlined)
+                .text_color(hex(if enabled { Chrome::BRIGHT } else { Chrome::MUTED }))
+                .when(enabled, |d| d.cursor_pointer().hover(crate::ui::hover_fill))
+                .child(if running {
+                    crate::ui::spinner(IconSize::INLINE, hex(Chrome::BRIGHT)).into_any_element()
+                } else {
+                    crate::ui::icon(glyph, IconSize::INLINE, hex(if enabled { Chrome::BRIGHT } else { Chrome::MUTED })).into_any_element()
+                })
+                .child(label)
+        };
+        let pull_label = if behind > 0 { format!("{} ↓{behind}", t(cx, "branch.pull")) } else { t(cx, "branch.pull").to_string() };
+        let push_label = if ahead > 0 { format!("{} ↑{ahead}", t(cx, "branch.push")) } else { t(cx, "branch.push").to_string() };
+        // Pushing needs something to push, or a branch that is not on the remote yet.
+        let can_push = on_branch.is_some() && (ahead > 0 || !has_upstream) && busy.is_none();
+        let can_pull = has_upstream && busy.is_none();
+        let typed = menu.filter.read(cx).text().to_string();
+        let (shown, new) = state.map(|s| branches_shown(s, &typed)).unwrap_or_default();
+        let section = |key: &'static str| div().px_2().pt_1p5().pb_0p5().t_caption().text_color(hex(Chrome::MUTED)).child(t(cx, key));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut was_remote = None;
+        for (at, branch) in shown.iter().enumerate() {
+            if was_remote != Some(branch.remote) {
+                rows.push(section(if branch.remote { "git.remote_branches" } else { "git.local_branches" }).into_any_element());
+                was_remote = Some(branch.remote);
+            }
+            let (name, remote, current) = (branch.name.clone(), branch.remote, branch.current);
+            let switching = busy == Some("checkout");
+            rows.push(
+                div()
+                    .id(("remote-branch", at))
+                    .h(px(26.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .t_body()
+                    .text_color(hex(if current { Chrome::BRIGHT } else { Chrome::FOREGROUND }))
+                    .when(!switching, |d| d.cursor_pointer().hover(crate::ui::hover_fill))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .flex_shrink_0()
+                            .children(current.then(|| crate::ui::icon("check", IconSize::INLINE, hex(Chrome::ACCENT)))),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.git_action("checkout", Some((name.clone(), remote)), window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let focus = menu.filter.clone();
+        let copy_name = on_branch.clone().unwrap_or_default();
+        let popover =
+            crate::ui::popover()
+                .id("remote-git-menu")
+                .w(px(320.))
+                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                    if this.session.as_ref().is_some_and(|s| s.git.is_some()) {
+                        this.dismissed = Some(("git", Instant::now()));
+                        this.close_git(window, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(crate::ui::icon("git-branch", IconSize::INLINE, hex(Chrome::MUTED)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .t_small()
+                                        .font_family(crate::settings::BUNDLED_FONT)
+                                        .text_color(hex(Chrome::BRIGHT))
+                                        .child(on_branch.clone().unwrap_or_else(|| "HEAD".to_string())),
+                                )
+                                .child(
+                                    crate::ui::icon_only("remote-branch-copy", "copy", move |_: &ClickEvent, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_name.clone()));
+                                    })
+                                    .tooltip(crate::ui::Tooltip::text(t(cx, "branch.copy"), None)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    button("remote-branch-pull", "arrow-down", pull_label, busy == Some("pull"), can_pull)
+                                        .when(can_pull, |d| {
+                                            d.on_click(
+                                                cx.listener(|this, _: &ClickEvent, window, cx| this.git_action("pull", None, window, cx)),
+                                            )
+                                        })
+                                        .tooltip(crate::ui::Tooltip::text(t(cx, "branch.pull_hint"), None)),
+                                )
+                                .child(
+                                    button("remote-branch-push", "arrow-up", push_label, busy == Some("push"), can_push)
+                                        .when(can_push, |d| {
+                                            d.on_click(
+                                                cx.listener(|this, _: &ClickEvent, window, cx| this.git_action("push", None, window, cx)),
+                                            )
+                                        })
+                                        .tooltip(crate::ui::Tooltip::text(
+                                            if has_upstream { t(cx, "branch.push_hint") } else { t(cx, "branch.publish_hint") },
+                                            None,
+                                        )),
+                                ),
+                        )
+                        .children(menu.result.clone().filter(|(_, text)| !text.is_empty()).map(|(ok, text)| {
+                            div().t_caption().text_color(hex(if ok { Chrome::SUCCESS } else { Chrome::ERROR })).child(text)
+                        }))
+                        .child(div().h(px(1.)).bg(hex(Chrome::OVERLAY_BORDER))),
+                )
+                .child(
+                    div().px_1().pb_1().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(hex(Chrome::BORDER))
+                            .bg(hex(0x1a1a1a))
+                            .t_body()
+                            .text_color(hex(Chrome::BRIGHT))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&focus.focus_handle(cx), cx))
+                            .child(crate::ui::icon("search", IconSize::INLINE, hex(Chrome::MUTED)))
+                            .child(menu.filter.clone()),
+                    ),
+                )
+                .child(match state {
+                    None if menu.result.is_none() => crate::ui::loading_row(t(cx, "git.loading_branches")).into_any_element(),
+                    None => div().into_any_element(),
+                    Some(_) if rows.is_empty() && !new => {
+                        div().px_2().py_2().t_small().text_color(hex(Chrome::MUTED)).child(t(cx, "git.no_match")).into_any_element()
+                    }
+                    Some(_) => div().id("remote-branch-list").max_h(px(280.)).overflow_y_scroll().children(rows).into_any_element(),
+                })
+                .when(new, |d| {
+                    let name = typed.trim().to_string();
+                    d.child(
+                        div()
+                            .id("remote-branch-new")
+                            .h(px(26.))
+                            .px_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .t_body()
+                            .text_color(hex(Chrome::FOREGROUND))
+                            .when(busy.is_none(), |d| d.cursor_pointer().hover(crate::ui::hover_fill))
+                            .child(if busy == Some("create") {
+                                crate::ui::spinner(IconSize::INLINE, hex(Chrome::BRIGHT)).into_any_element()
+                            } else {
+                                crate::ui::icon("plus", IconSize::INLINE, hex(Chrome::MUTED)).into_any_element()
+                            })
+                            .child(div().flex_shrink_0().child(t(cx, "git.new_branch")))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(crate::settings::BUNDLED_FONT)
+                                    .text_color(hex(Chrome::BRIGHT))
+                                    .child(name.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.git_action("create", Some((name.clone(), false)), window, cx);
+                            })),
+                    )
+                });
+        Some(crate::ui::fade_in("remote-git-menu-fade", popover).into_any_element())
+    }
+
     fn render_panes(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(session) = self.session.as_ref() else { return div().into_any_element() };
         let notice = session.notice.clone();
@@ -2039,6 +2430,9 @@ impl RemoteView {
             let tool = info.as_ref().map(|s| s.tool.clone()).unwrap_or_else(|| "shell".into());
             let status = info.as_ref().map(|s| (s.status.clone(), color_of(Some(&s.color)).unwrap_or(Chrome::MUTED)));
             let asks = info.as_ref().and_then(|s| s.asks.clone()).filter(|_| info.as_ref().is_some_and(|s| s.needs_user));
+            let branch = info.as_ref().and_then(|s| s.branch.clone().map(|name| (name, s.dirty, s.ahead)));
+            let git_open = session.git.as_ref().is_some_and(|menu| menu.pane == pane);
+            let git_menu = git_open.then(|| self.render_git_menu(cx)).flatten();
             cells.insert(
                 pane,
                 div()
@@ -2061,6 +2455,54 @@ impl RemoteView {
                             .border_color(hex(if focused && panes.len() > 1 { Chrome::ACCENT } else { Chrome::BORDER }))
                             .child(crate::brand::avatar_colored(&tool, 12.))
                             .child(div().flex_1().min_w_0().truncate().text_color(hex(Chrome::FOREGROUND)).child(title))
+                            .when_some(branch, |d, (name, dirty, ahead)| {
+                                // As this app's own bar says it: changes to commit first, then commits to push.
+                                let tint = if dirty {
+                                    Chrome::WARNING
+                                } else if ahead.is_some_and(|n| n > 0) {
+                                    Chrome::BLUE
+                                } else {
+                                    Chrome::MUTED
+                                };
+                                d.child(
+                                    div()
+                                        .relative()
+                                        .flex_shrink_1()
+                                        .min_w(px(40.))
+                                        .child(
+                                            div()
+                                                .id(("remote-pane-branch", pane))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .px_1()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .text_color(hex(tint))
+                                                .hover(|s| s.bg(hex(Chrome::HOVER)).text_color(hex(Chrome::BRIGHT)))
+                                                .when(git_open, |d| d.bg(hex(Chrome::HOVER)))
+                                                .child(crate::ui::icon("git-branch", crate::ui::IconSize::INLINE, hex(tint)))
+                                                .child(div().min_w_0().max_w(px(220.)).truncate().child(name.clone()))
+                                                .when(dirty, |d| d.child(div().flex_shrink_0().text_color(hex(Chrome::WARNING)).child("*")))
+                                                .when_some(ahead.filter(|n| *n > 0), |d, n| {
+                                                    d.child(div().flex_shrink_0().text_color(hex(Chrome::BLUE)).child(format!("↑{n}")))
+                                                })
+                                                .child(crate::ui::icon("chevron-down", 12., hex(Chrome::MUTED)))
+                                                .when(!git_open, |d| d.tooltip(crate::ui::Tooltip::text(name, None)))
+                                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.toggle_git(pane, window, cx);
+                                                })),
+                                        )
+                                        .children(git_menu.map(|menu| {
+                                            div().absolute().top(px(22.)).right_0().child(crate::ui::snapped(
+                                                menu,
+                                                gpui::Anchor::TopRight,
+                                                3,
+                                            ))
+                                        })),
+                                )
+                            })
                             .when_some(status, |d, (status, color)| d.child(div().flex_shrink_0().text_color(hex(color)).child(status)))
                             .when(can_chat, |d| {
                                 let label = if chat { t(cx, "remote_mode.terminal") } else { t(cx, "remote_mode.chat") };
@@ -2265,6 +2707,25 @@ mod tests {
         assert_eq!(names(&listed(&all, &filtered, None)), vec![work(&["web"]), loose.clone()]);
         // The workspace in front stays, whatever the filters say.
         assert_eq!(names(&listed(&all, &filtered, Some(2))), vec![work(&["web", "api"]), loose]);
+    }
+
+    #[test]
+    fn the_branch_menu_lists_what_is_typed_and_offers_a_new_branch() {
+        let branch = |name: &str, remote: bool| GitBranch { name: name.into(), remote, current: false };
+        let state = GitState {
+            repo: true,
+            branches: vec![branch("origin/main", true), branch("main", false), branch("origin/fix/list", true), branch("feature", false)],
+            ..Default::default()
+        };
+        let names = |typed: &str| {
+            let (shown, new) = branches_shown(&state, typed);
+            (shown.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), new)
+        };
+        assert_eq!(names(""), (vec!["main", "feature", "origin/main", "origin/fix/list"], false), "local ones first");
+        assert_eq!(names("MAIN"), (vec!["main", "origin/main"], true), "another case is another name");
+        assert_eq!(names(" main "), (vec!["main", "origin/main"], false), "it is there already");
+        assert_eq!(names("fix/list"), (vec!["origin/fix/list"], true), "only on the remote: a local one can be made");
+        assert_eq!(names("nothing"), (vec![], true));
     }
 
     #[test]

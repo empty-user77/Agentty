@@ -158,6 +158,9 @@ impl Workbench {
                         elapsed: view.working_since.map(|t| t.elapsed().as_secs()),
                         last_activity_ms: view.last_activity_ms,
                         asks,
+                        branch: view.git_branch.clone(),
+                        dirty: view.git_dirty,
+                        ahead: view.git_ahead,
                         chat_capable: chat_source.is_some(),
                         chat_view: self.remote_chat_shown(&pane),
                         chat_source,
@@ -276,6 +279,8 @@ impl Workbench {
             Command::Resize { cols, rows, .. } => view.set_remote_size(Some((*cols as usize, *rows as usize)), cx),
             Command::Scroll { lines, .. } => view.remote_scroll(*lines, cx),
             Command::Release { .. } => view.set_remote_size(None, cx),
+            // Pulled, pushed or switched from a page: its bar says so at once.
+            Command::GitChanged { .. } => view.probe_git(cx),
             Command::Wake { .. }
             | Command::Split { .. }
             | Command::NewTab { .. }

@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
   tab, to the right of the focused pane or below it, two buttons beside it split with a terminal in one click,
   and dragging the line between two panes resizes them here. Up to six panes of a tab show at once. Splitting
   needs this version on the other computer too.
+- Remote mode shows a terminal's branch in its bar, with a branch menu like the local one: pull, push, the
+  repository's branches to search and switch to, and a new branch by name. It needs this version on the other
+  computer too.
 - Remote mode's workspace list can be resized by its edge, folds its groups, and has options for sorting by
   name, awake workspaces first, and hiding sleeping workspaces or those on `main` / `master`.
 
