@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "agentty-app"
-version = "0.4.13"
+version = "0.4.15"
 dependencies = [
  "agentty-bridge",
  "agentty-db",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "agentty-bridge"
-version = "0.4.13"
+version = "0.4.15"
 dependencies = [
  "aes",
  "anyhow",
@@ -192,11 +192,11 @@ dependencies = [
 
 [[package]]
 name = "agentty-console"
-version = "0.4.13"
+version = "0.4.15"
 
 [[package]]
 name = "agentty-db"
-version = "0.4.13"
+version = "0.4.15"
 dependencies = [
  "agentty-bridge",
  "anyhow",

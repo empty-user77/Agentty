@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-07
+
 ### Added
 - Remote mode splits tabs and shows them as they are split: **+** opens a terminal, Claude Code or Codex in a new
   tab, to the right of the focused pane or below it, two buttons beside it split with a terminal in one click,
