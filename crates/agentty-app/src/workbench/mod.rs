@@ -1632,6 +1632,7 @@ impl Workbench {
                         remote_hidden: ws.remote_hidden,
                         marks: ws.marks.clone(),
                         parked: ws.parked.clone(),
+                        awake: Some(false),
                     });
                 }
                 None => {
@@ -1881,6 +1882,9 @@ impl Workbench {
             self.revive(index, snapshot, cx);
         }
         self.sync_plugin_workspace(cx);
+        // Which workspace is in front, and that this one runs now, is what a restart brings back:
+        // saved here, so that Agentty being killed (an update, a crash) does not lose it.
+        self.persist_soon(cx);
         true
     }
 
@@ -3360,6 +3364,7 @@ impl Workbench {
             remote_hidden: ws.remote_hidden,
             marks: ws.marks.clone(),
             parked: ws.parked.clone(),
+            awake: Some(true),
             tabs: ws.tabs.iter().map(|tab| self.snapshot_tab(tab, cx)).collect(),
             // What the card says while the workspace is open, so it says the same once it is
             // folded away: the branch it is on and when it last did something.
@@ -3447,11 +3452,69 @@ impl Workbench {
             self.group_plugin_workspaces(cx);
         }
         if !self.workspaces.is_empty() {
-            // Only the active workspace starts processes; the rest wake up when opened.
+            // The active workspace starts its processes now; those worked in lately follow, one
+            // after another, and the rest wake up when opened.
             self.activate_workspace(state.active_workspace.min(self.workspaces.len() - 1), window, cx);
+            self.wake_recent_workspaces(cx);
         }
         self.board_forget_missing_workspaces();
         self.restore_panels(state.panels, cx);
+    }
+
+    /// Starts the workspaces that were running when Agentty last closed and were worked in
+    /// within the last three days ([`persist::restores_at_launch`]), newest first and a moment
+    /// apart, so a restart or an update does not leave them to be found and opened one by one.
+    fn wake_recent_workspaces(&mut self, cx: &mut Context<Self>) {
+        let now = crate::ui::now_ms();
+        let mut recent: Vec<(u64, u64)> = Vec::new();
+        for ws in &mut self.workspaces {
+            let Some(dormant) = ws.dormant.as_mut() else { continue };
+            if persist::restores_at_launch(dormant, now) {
+                recent.push((dormant.last_activity_ms.unwrap_or(0), ws.id));
+            } else {
+                dormant.awake = Some(false);
+            }
+        }
+        if recent.is_empty() {
+            return;
+        }
+        recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        cx.spawn(async move |this, cx| {
+            for (_, id) in recent {
+                cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                if this.update(cx, |this, cx| this.wake_at_launch(id, cx)).is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| this.persist_soon(cx));
+        })
+        .detach();
+    }
+
+    /// One workspace of [`Self::wake_recent_workspaces`], unless it was opened, put to sleep or
+    /// removed meanwhile. Its card keeps the time it was last worked in: starting it here is not
+    /// work, and counting it would start it at every launch for good.
+    fn wake_at_launch(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        let Some(index) = self.workspaces.iter().position(|ws| ws.id == id) else { return };
+        let ws = &mut self.workspaces[index];
+        if ws.marks.asleep || ws.asleep_on_close {
+            return;
+        }
+        let Some(snapshot) = ws.dormant.take() else { return };
+        let worked_at = snapshot.last_activity_ms;
+        // The focus view belongs to the workspace on screen, not to one started behind it.
+        let zoomed = self.zoomed.clone();
+        self.revive(index, snapshot, cx);
+        self.zoomed = zoomed;
+        if let Some(at) = worked_at {
+            for pane in self.workspaces[index].tabs.iter().flat_map(|tab| tab.root.leaves()) {
+                pane.update(cx, |view, _| view.last_activity_ms = at);
+            }
+        }
+        cx.notify();
     }
 
     fn revive(&mut self, index: usize, snapshot: WorkspaceSnapshot, cx: &mut Context<Self>) {
@@ -5162,6 +5225,12 @@ impl Workbench {
                 if let Some(id) = argument.trim().parse::<usize>().ok().and_then(|i| self.workspaces.get(i)).map(|ws| ws.id) {
                     self.open_workspace_menu(id, 80., cx);
                     cx.notify();
+                }
+            }
+            // `sleep-workspace <index>`: the menu's "Sleep" on that workspace.
+            "sleep-workspace" => {
+                if let Some(id) = argument.trim().parse::<usize>().ok().and_then(|i| self.workspaces.get(i)).map(|ws| ws.id) {
+                    self.sleep_workspace(id, window, cx);
                 }
             }
             "workspace-at" => {
