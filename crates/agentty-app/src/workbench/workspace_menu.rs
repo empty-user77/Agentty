@@ -228,7 +228,7 @@ impl Workbench {
         let ws = &mut self.workspaces[index];
         let tabs = std::mem::take(&mut ws.tabs);
         ws.active_tab = 0;
-        ws.dormant = Some(snapshot);
+        ws.dormant = Some(super::WorkspaceSnapshot { awake: Some(false), ..snapshot });
         ws.asleep_on_close = false;
         // The tabs are already out of the workspace: closing their panes only lets the
         // processes go, it neither records closed tabs nor folds the workspace a second time.

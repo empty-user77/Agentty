@@ -25,7 +25,7 @@ Agentty is also growing toward the way a Forward Deployed Engineer (FDE) works: 
 
 A **workspace** is a project — a folder, a sidebar row, and everything you have open for it. Inside a workspace are **tabs**, and a tab can be **split** into panes. A pane is a shell, an AI agent, a file editor or a browser.
 
-Workspaces can be grouped and reordered, and they come back the way you left them after a restart.
+Workspaces can be grouped and reordered, and they come back the way you left them after a restart: the one in front and those you worked in during the last three days start again by themselves, the rest when you open them. A workspace you put to sleep stays asleep.
 
 ### Panes are programs, not wrappers
 

@@ -134,6 +134,37 @@ pub struct WorkspaceSnapshot {
     /// Tabs set aside for later (TODO), newest first: kept as snapshots, nothing of theirs running.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked: Vec<TabSnapshot>,
+    /// Whether its panes were running when this was saved. A layout from before this was kept
+    /// has none, and [`restores_at_launch`] reads the rest of the snapshot instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake: Option<bool>,
+}
+
+/// How long after its last activity a workspace that was running still starts with Agentty.
+pub const RESTORE_WITHIN_MS: u64 = 72 * 60 * 60 * 1000;
+
+/// Whether a saved workspace starts its panes again when Agentty starts: it was running when
+/// Agentty last saved it, and something happened in it within [`RESTORE_WITHIN_MS`]. One put to
+/// sleep by hand, or left on its last closed tab, waits to be opened.
+pub fn restores_at_launch(snapshot: &WorkspaceSnapshot, now_ms: u64) -> bool {
+    if snapshot.marks.asleep || snapshot.tabs.is_empty() {
+        return false;
+    }
+    if !snapshot.last_activity_ms.is_some_and(|at| now_ms.saturating_sub(at) <= RESTORE_WITHIN_MS) {
+        return false;
+    }
+    snapshot.awake.unwrap_or_else(|| !rests_on_its_closed_tab(snapshot))
+}
+
+/// A workspace whose last tab was closed is kept on that tab: its one tab is the newest of its
+/// closed ones. Only asked of layouts saved before `awake` was.
+fn rests_on_its_closed_tab(snapshot: &WorkspaceSnapshot) -> bool {
+    let [tab] = snapshot.tabs.as_slice() else { return false };
+    let Some(closed) = snapshot.closed_tabs.first() else { return false };
+    match (serde_json::to_value(tab), serde_json::to_value(closed)) {
+        (Ok(tab), Ok(closed)) => tab == closed,
+        _ => false,
+    }
 }
 
 /// The TODO tabs of `snapshot`: the ones it keeps apart, then those an older layout saved among
@@ -725,6 +756,53 @@ mod tests {
 
     /// A layout written before a workspace remembered its last state still loads, and what is
     /// written now comes back whole.
+    #[test]
+    fn workspaces_worked_in_lately_start_with_the_app() {
+        const HOUR: u64 = 60 * 60 * 1000;
+        let now = 1_800_000_000_000;
+        let tab = |title: &str| TabSnapshot {
+            instance: None,
+            name: None,
+            layout: NodeSnapshot::Pane(PaneSnapshot {
+                kind: PaneKind::Shell,
+                cwd: "/tmp".into(),
+                title: title.into(),
+                session_id: None,
+                tool: None,
+                chat_view: None,
+            }),
+            active_pane: 0,
+            zoomed_pane: None,
+            chat: false,
+            chat_roles: None,
+            todo: false,
+        };
+        let empty: WorkspaceSnapshot = serde_json::from_str(r#"{"id":1,"cwd":"/tmp","tabs":[]}"#).unwrap();
+        let running =
+            WorkspaceSnapshot { tabs: vec![tab("a")], last_activity_ms: Some(now - 5 * HOUR), awake: Some(true), ..empty.clone() };
+        assert!(restores_at_launch(&running, now));
+        // Three days, and no longer.
+        assert!(restores_at_launch(&WorkspaceSnapshot { last_activity_ms: Some(now - 72 * HOUR), ..running.clone() }, now));
+        assert!(!restores_at_launch(&WorkspaceSnapshot { last_activity_ms: Some(now - 73 * HOUR), ..running.clone() }, now));
+        assert!(!restores_at_launch(&WorkspaceSnapshot { last_activity_ms: None, ..running.clone() }, now));
+        // A clock set back since: still lately.
+        assert!(restores_at_launch(&WorkspaceSnapshot { last_activity_ms: Some(now + HOUR), ..running.clone() }, now));
+        // Asleep when saved, put to sleep by hand, or with nothing to start.
+        assert!(!restores_at_launch(&WorkspaceSnapshot { awake: Some(false), ..running.clone() }, now));
+        let slept = WorkspaceMarks { asleep: true, ..WorkspaceMarks::default() };
+        assert!(!restores_at_launch(&WorkspaceSnapshot { marks: slept, ..running.clone() }, now));
+        assert!(!restores_at_launch(&WorkspaceSnapshot { tabs: Vec::new(), ..running.clone() }, now));
+        // A layout saved before `awake` was: running, unless it rests on the tab closed last.
+        let old = WorkspaceSnapshot { awake: None, ..running.clone() };
+        assert!(restores_at_launch(&old, now));
+        assert!(restores_at_launch(&WorkspaceSnapshot { closed_tabs: vec![tab("b")], ..old.clone() }, now));
+        assert!(!restores_at_launch(&WorkspaceSnapshot { closed_tabs: vec![tab("a"), tab("b")], ..old.clone() }, now));
+        // The flag is written only once it is known, and read back.
+        assert!(!serde_json::to_string(&old).unwrap().contains("awake"));
+        let back: WorkspaceSnapshot = serde_json::from_str(&serde_json::to_string(&running).unwrap()).unwrap();
+        assert_eq!(back.awake, Some(true));
+    }
+
     #[test]
     fn last_state_survives_the_round_trip() {
         let old = r#"{"id":1,"cwd":"/tmp","tabs":[]}"#;

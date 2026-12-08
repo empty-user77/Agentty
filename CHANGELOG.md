@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- After Agentty restarts (quit and opened again, or an update), the workspaces that were running and were worked
+  in during the last 72 hours start again by themselves, one after another. Before, only the workspace in front
+  did, and the others had to be found and opened. A workspace put to sleep by hand, or left on its closed tab,
+  still waits to be opened.
+
+### Fixed
+- A workspace opened shortly before Agentty was killed (an update's restart, a crash) is remembered as open, and
+  as the one in front.
+
 ## [0.4.15] - 2026-12-07
 
 ### Added
