@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A workspace card says when another open pull request changes the same files as its own: **Same files as #12**
+  under the pull request line, with the files both change on hover and the other pull request a ⌘-click away.
+  Pull requests stacked on each other are left out.
+
 ### Changed
 - After Agentty restarts (quit and opened again, or an update), the workspaces that were running and were worked
   in during the last 72 hours start again by themselves, one after another. Before, only the workspace in front
