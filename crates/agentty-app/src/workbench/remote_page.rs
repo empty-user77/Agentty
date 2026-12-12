@@ -178,6 +178,7 @@ impl Workbench {
                 group_color: group.and_then(|g| super::accent_color(g.color)).map(hex_color),
                 color: super::accent_color(ws.color).map(hex_color),
                 branch,
+                note: ws.marks.note.clone(),
                 folder: crate::ui::tilde(&cwd),
                 root: ws.cwd.clone(),
                 sleeping: ws.tabs.is_empty(),
@@ -228,6 +229,13 @@ impl Workbench {
                 return true;
             }
             Command::CloseTab { workspace, pane } => return self.remote_close_tab(*workspace, *pane, window, cx),
+            Command::Note { workspace, text } => {
+                if self.remote_workspace(*workspace).is_none() {
+                    return false;
+                }
+                self.set_note(*workspace, text.clone(), window, cx);
+                return true;
+            }
             Command::NewTab { workspace, kind } => return self.remote_new_tab(*workspace, self.kind_here(*kind, cx), cx),
             Command::Split { workspace, pane, kind, down } => {
                 return self.remote_split(*workspace, *pane, self.kind_here(*kind, cx), *down, cx)
@@ -293,6 +301,7 @@ impl Workbench {
             | Command::Stop { .. }
             | Command::Choice { .. }
             | Command::Plugin { .. }
+            | Command::Note { .. }
             | Command::Orchestration(_) => {}
         });
         true

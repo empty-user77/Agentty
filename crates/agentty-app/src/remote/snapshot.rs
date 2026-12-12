@@ -20,6 +20,8 @@ pub struct WorkspaceInfo {
     /// The card's colour, `#rrggbb`, when the user picked one.
     pub color: Option<String>,
     pub branch: Option<String>,
+    /// The user's note on it.
+    pub note: Option<String>,
     /// Its folder, home shortened to `~`: where its active terminal is now.
     pub folder: String,
     /// The folder the workspace was opened on, which its terminals' moves don't change. Files sent

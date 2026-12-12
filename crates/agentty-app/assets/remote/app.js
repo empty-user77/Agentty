@@ -26,7 +26,7 @@ const STRINGS = {
     tooLong: "Too long.", busy: "Agentty is busy; try again.", finished: "Finished", asks: "Asks you", panes: "Split panes",
     home: "Home", needsYou: "Needs you", workingNow: "Working", workspacesTitle: "Workspaces", plugins: "Plugins",
     nothingWaiting: "Nothing is waiting for you.", nothingWorking: "No agent is working right now.", noPlugins: "No plugins installed.",
-    wake: "Wake up", waking: "Waking…", newTab: "New tab", newIn: "New tab in {ws}", cancel: "Cancel",
+    wake: "Wake up", waking: "Waking…", newTab: "New tab", newIn: "New tab in {ws}", cancel: "Cancel", note: "Note", noteHint: "What to remember about this work", save: "Save",
     terminal: "Terminal", claude: "Claude Code", codex: "Codex", tooManyTabs: "Too many new tabs at once. Wait a minute.",
     defaultLogin: "Default login", newWorkspace: "New workspace", openHere: "Open this folder with", newFolder: "New folder", folderName: "Folder name", create: "Create", up: "Up", noFolders: "No folders here yet.", folderExists: "A folder with this name is already here.", badFolderName: "Use a plain folder name (no / or leading dot).", folderHint: "Workspaces opened from here live in {root} on the Mac.",
     open: "{n} open", asleep: "Asleep", running: "{n} running",
@@ -53,7 +53,7 @@ const STRINGS = {
     tooLong: "너무 깁니다.", busy: "Agentty가 바쁩니다. 다시 시도하세요.", finished: "작업 완료", asks: "요청", panes: "분할창",
     home: "홈", needsYou: "응답 대기", workingNow: "작업 중", workspacesTitle: "작업공간", plugins: "플러그인",
     nothingWaiting: "기다리는 요청이 없습니다.", nothingWorking: "지금 작업 중인 에이전트가 없습니다.", noPlugins: "설치된 플러그인이 없습니다.",
-    wake: "깨우기", waking: "깨우는 중…", newTab: "새 탭", newIn: "{ws}에 새 탭", cancel: "취소",
+    wake: "깨우기", waking: "깨우는 중…", newTab: "새 탭", newIn: "{ws}에 새 탭", cancel: "취소", note: "메모", noteHint: "이 작업에서 기억해 둘 것", save: "저장",
     terminal: "터미널", claude: "Claude Code", codex: "Codex", tooManyTabs: "새 탭을 너무 많이 열었습니다. 1분 뒤에 다시 시도하세요.",
     defaultLogin: "기본 로그인", newWorkspace: "새 작업공간", openHere: "이 폴더를 열 도구", newFolder: "새 폴더", folderName: "폴더 이름", create: "만들기", up: "위로", noFolders: "아직 폴더가 없습니다.", folderExists: "같은 이름의 폴더가 이미 있습니다.", badFolderName: "/나 점(.)으로 시작하지 않는 폴더 이름을 쓰세요.", folderHint: "여기서 여는 작업공간은 Mac의 {root} 폴더 안에 있습니다.",
     open: "{n}개 열림", asleep: "쉬는 중", running: "{n}개 실행 중",
@@ -80,7 +80,7 @@ const STRINGS = {
     tooLong: "長すぎます。", busy: "Agentty が混み合っています。もう一度お試しください。", finished: "完了", asks: "質問", panes: "分割ペイン",
     home: "ホーム", needsYou: "応答待ち", workingNow: "作業中", workspacesTitle: "ワークスペース", plugins: "プラグイン",
     nothingWaiting: "待っている質問はありません。", nothingWorking: "いま作業中のエージェントはありません。", noPlugins: "インストール済みのプラグインはありません。",
-    wake: "起こす", waking: "起こしています…", newTab: "新しいタブ", newIn: "{ws} に新しいタブ", cancel: "キャンセル",
+    wake: "起こす", waking: "起こしています…", newTab: "新しいタブ", newIn: "{ws} に新しいタブ", cancel: "キャンセル", note: "メモ", noteHint: "この作業で覚えておくこと", save: "保存",
     terminal: "ターミナル", claude: "Claude Code", codex: "Codex", tooManyTabs: "新しいタブを開きすぎました。1 分後にもう一度お試しください。",
     defaultLogin: "デフォルトのログイン", newWorkspace: "新しいワークスペース", openHere: "このフォルダを開くツール", newFolder: "新しいフォルダ", folderName: "フォルダ名", create: "作成", up: "上へ", noFolders: "まだフォルダがありません。", folderExists: "同じ名前のフォルダがすでにあります。", badFolderName: "/ やドット(.)で始まらないフォルダ名にしてください。", folderHint: "ここで開くワークスペースは Mac の {root} フォルダの中にあります。",
     open: "{n} 件 開いています", asleep: "休止中", running: "{n} 件 実行中",
@@ -107,7 +107,7 @@ const STRINGS = {
     tooLong: "太长了。", busy: "Agentty 正忙，请重试。", finished: "已完成", asks: "询问", panes: "分屏",
     home: "主页", needsYou: "等待回应", workingNow: "工作中", workspacesTitle: "工作区", plugins: "插件",
     nothingWaiting: "没有等待你的请求。", nothingWorking: "现在没有正在工作的代理。", noPlugins: "没有安装插件。",
-    wake: "唤醒", waking: "正在唤醒…", newTab: "新标签页", newIn: "在 {ws} 中新建标签页", cancel: "取消",
+    wake: "唤醒", waking: "正在唤醒…", newTab: "新标签页", newIn: "在 {ws} 中新建标签页", cancel: "取消", note: "备注", noteHint: "这项工作要记住的事", save: "保存",
     terminal: "终端", claude: "Claude Code", codex: "Codex", tooManyTabs: "新建的标签页太多了，请一分钟后再试。",
     defaultLogin: "默认登录", newWorkspace: "新建工作区", openHere: "用以下工具打开此文件夹", newFolder: "新建文件夹", folderName: "文件夹名称", create: "创建", up: "上一级", noFolders: "这里还没有文件夹。", folderExists: "已有同名文件夹。", badFolderName: "请使用不含 / 且不以点(.)开头的文件夹名。", folderHint: "在这里打开的工作区位于 Mac 的 {root} 文件夹中。",
     open: "{n} 个已打开", asleep: "休眠中", running: "{n} 个运行中",
@@ -134,7 +134,7 @@ const STRINGS = {
     tooLong: "Zu lang.", busy: "Agentty ist beschäftigt, versuche es erneut.", finished: "Fertig", asks: "Fragt dich", panes: "Geteilte Bereiche",
     home: "Start", needsYou: "Wartet auf dich", workingNow: "Arbeitet", workspacesTitle: "Arbeitsbereiche", plugins: "Plug-ins",
     nothingWaiting: "Nichts wartet auf dich.", nothingWorking: "Gerade arbeitet kein Agent.", noPlugins: "Keine Plug-ins installiert.",
-    wake: "Aufwecken", waking: "Wird aufgeweckt …", newTab: "Neuer Tab", newIn: "Neuer Tab in {ws}", cancel: "Abbrechen",
+    wake: "Aufwecken", waking: "Wird aufgeweckt …", newTab: "Neuer Tab", newIn: "Neuer Tab in {ws}", cancel: "Abbrechen", note: "Notiz", noteHint: "Was du dir zu dieser Arbeit merken willst", save: "Sichern",
     terminal: "Terminal", claude: "Claude Code", codex: "Codex", tooManyTabs: "Zu viele neue Tabs auf einmal. Warte eine Minute.",
     defaultLogin: "Standardanmeldung", newWorkspace: "Neuer Arbeitsbereich", openHere: "Diesen Ordner öffnen mit", newFolder: "Neuer Ordner", folderName: "Ordnername", create: "Erstellen", up: "Nach oben", noFolders: "Hier gibt es noch keine Ordner.", folderExists: "Ein Ordner mit diesem Namen ist schon da.", badFolderName: "Verwende einen einfachen Ordnernamen (ohne / und ohne Punkt am Anfang).", folderHint: "Von hier geöffnete Arbeitsbereiche liegen auf dem Mac in {root}.",
     open: "{n} offen", asleep: "Ruht", running: "{n} laufen",
@@ -182,6 +182,8 @@ const state = {
   waking: null,
   // The workspace the new-tab sheet is open for.
   sheetFor: null,
+  // The workspace whose note is open.
+  noteFor: null,
   // The folder sheet: the folder shown (names under the remote folder), what is in it, and a
   // workspace asked for there and not seen yet ({ ids, tabs }: what was there when asked).
   folderSheet: null,
@@ -671,6 +673,11 @@ function renderWorkspaces() {
   root.append(newWorkspaceButton());
 }
 
+// The line of a note a card shows: its first one that says something.
+function firstLine(note) {
+  return (note || "").split("\n").map((line) => line.trim()).find(Boolean) || "";
+}
+
 function workspaceCard(ws) {
   const color = safeColor(ws.color);
   const card = el("button", "ws-card" + (color ? " colored" : "") + (ws.id === state.workspace ? " active" : "") + (ws.sleeping ? " sleeping" : ""));
@@ -679,6 +686,8 @@ function workspaceCard(ws) {
   card.append(el("div", "name", ws.name));
   const sub = [ws.account, ws.branch, ws.folder].filter(Boolean).join(" · ");
   if (sub) card.append(el("div", "sub", sub));
+  const note = firstLine(ws.note);
+  if (note) card.append(el("div", "note", note));
   const mine = state.sessions.filter((s) => s.workspace_id === ws.id);
   const needs = mine.filter((s) => s.needs_user).length;
   const marks = el("div", "marks");
@@ -696,6 +705,9 @@ function renderHeader() {
   dot.hidden = !ws;
   dot.style.background = (ws && safeColor(ws.color)) || "var(--muted)";
   $("ws-sub").textContent = ws ? [ws.account, ws.branch, ws.folder].filter(Boolean).join(" · ") : "";
+  const noted = $("note-button");
+  noted.hidden = !ws;
+  noted.classList.toggle("on", !!(ws && ws.note));
   const s = session(state.pane);
   const chip = $("pane-status");
   chip.hidden = !s;
@@ -1317,8 +1329,38 @@ function openNewSheet(id) {
 
 function closeSheet() {
   state.sheetFor = null;
+  state.noteFor = null;
   $("new-sheet").hidden = true;
+  $("note-sheet").hidden = true;
   $("scrim").hidden = true;
+}
+
+// A workspace's note, to read and to rewrite: kept when Save is tapped, taken away when emptied.
+function openNoteSheet(id) {
+  const ws = workspace(id);
+  if (!ws) return;
+  closeDrawers();
+  state.noteFor = id;
+  $("note-title").textContent = ws.name;
+  const text = $("note-text");
+  text.value = ws.note || "";
+  text.placeholder = T.noteHint;
+  $("note-cancel").textContent = T.cancel;
+  $("note-save").textContent = T.save;
+  $("note-sheet").hidden = false;
+  $("scrim").hidden = false;
+}
+
+async function saveNote() {
+  const id = state.noteFor;
+  const ws = workspace(id);
+  if (!ws) return closeSheet();
+  const note = $("note-text").value;
+  if (!(await workspaceAction({ workspace: id, action: "note", note }))) return;
+  // Shown at once; the next overview says the same.
+  ws.note = note.trim() ? note : null;
+  closeSheet();
+  render();
 }
 
 async function newTab(id, tool) {
@@ -2562,6 +2604,10 @@ window.addEventListener("DOMContentLoaded", () => {
     goHome();
   });
   $("new-cancel").addEventListener("click", closeSheet);
+  $("note-cancel").addEventListener("click", closeSheet);
+  $("note-save").addEventListener("click", saveNote);
+  $("note-button").setAttribute("aria-label", T.note);
+  $("note-button").addEventListener("click", () => openNoteSheet(state.workspace));
   $("folder-cancel").addEventListener("click", closeFolderSheet);
   $("folder-create").addEventListener("click", createFolder);
   $("folder-new-name").addEventListener("keydown", (e) => {
@@ -2571,7 +2617,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.sheetFor != null) closeSheet();
+    if (e.key === "Escape" && (state.sheetFor != null || state.noteFor != null)) closeSheet();
     if (e.key === "Escape" && state.folderSheet) closeFolderSheet();
   });
   $("notify-button").addEventListener("click", async () => {

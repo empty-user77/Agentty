@@ -188,6 +188,16 @@ struct Session {
     git: Option<GitMenu>,
     /// Files on their way to the other computer.
     uploading: usize,
+    /// A workspace's note, open to write in.
+    note: Option<NoteEdit>,
+}
+
+/// A workspace's note open to write in: sent when it closes, if it was changed.
+struct NoteEdit {
+    workspace: u64,
+    input: Entity<TextInput>,
+    at: gpui::Point<gpui::Pixels>,
+    _subscription: gpui::Subscription,
 }
 
 /// Files sent at once from one drop or paste.
@@ -640,6 +650,7 @@ impl RemoteView {
             notice: None,
             git: None,
             uploading: 0,
+            note: None,
         });
         self.sync_streams(cx);
         self.focus_front(window, cx);
@@ -876,13 +887,84 @@ impl RemoteView {
         cx.notify();
     }
 
-    /// `wake`, `new` (with `tool`), `split` (with `pane`, `tool`, `down`) or `close` (with `pane`)
-    /// for a workspace there.
+    /// Opens the note of `workspace` at `at`, the caret after what is written.
+    fn open_note(&mut self, workspace: u64, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_note(window, cx);
+        let Some(session) = self.session.as_mut() else { return };
+        let Some(text) = session.overview.workspaces.iter().find(|w| w.id == workspace).map(|w| w.note.clone().unwrap_or_default()) else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut input = TextInput::localized(text.clone(), "note.placeholder", window, cx).multiline(4).growing(16);
+            input.select_from(text.len(), cx);
+            input
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &TextInputEvent, window, cx| {
+            if matches!(event, TextInputEvent::Cancelled) {
+                this.close_note(window, cx);
+            }
+        });
+        window.focus(&input.read(cx).focus_handle(cx), cx);
+        session.note = Some(NoteEdit { workspace, input, at, _subscription: subscription });
+        cx.notify();
+    }
+
+    /// Closes the open note and sends what it says now, if that is not what it said.
+    fn close_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.session.as_mut().and_then(|session| session.note.take()) else { return };
+        let typed = edit.input.read(cx).text().to_string();
+        let now = crate::workbench::kept_note(&typed);
+        let changed = self.session.as_mut().is_some_and(|session| {
+            // Shown at once; the next overview says the same.
+            session.overview.workspaces.iter_mut().find(|w| w.id == edit.workspace).is_some_and(|w| {
+                let changed = w.note != now;
+                w.note = now.clone();
+                changed
+            })
+        });
+        if changed {
+            self.workspace_action(json!({ "workspace": edit.workspace, "action": "note", "note": now.unwrap_or_default() }), cx);
+        }
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    /// The note open to write in: whose it is, and the text.
+    fn render_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self.session.as_ref()?;
+        let edit = session.note.as_ref()?;
+        let name = session.overview.workspaces.iter().find(|w| w.id == edit.workspace)?.name.clone();
+        let card = crate::ui::popover()
+            .w(px(340.))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_note(window, cx)))
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .pb_1p5()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(crate::ui::icon("sticky-note", 12., hex(Chrome::MUTED)))
+                    .child(div().min_w_0().truncate().t_small().text_color(hex(Chrome::MUTED)).child(name)),
+            )
+            .child(div().px_1().pb_1().child(edit.input.clone()));
+        Some(
+            gpui::deferred(gpui::anchored().position(edit.at).snap_to_window_with_margin(px(8.)).child(card))
+                .with_priority(3)
+                .into_any_element(),
+        )
+    }
+
+    /// `wake`, `new` (with `tool`), `split` (with `pane`, `tool`, `down`), `close` (with `pane`)
+    /// or `note` (with what it says) for a workspace there.
     fn workspace_action(&mut self, body: serde_json::Value, cx: &mut Context<Self>) {
         let Some(session) = self.session.as_mut() else { return };
         session.new_tab_menu = false;
         let client = session.client.clone();
         let split = body["action"] == "split";
+        let note = body["action"] == "note";
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { client.workspace(&body) }).await;
             this.update(cx, |view, cx| {
@@ -890,6 +972,8 @@ impl RemoteView {
                     // An Agentty from before splits could be asked for doesn't know the word.
                     Error::Status(400, _) if split => t(cx, "remote_mode.split_needs_update").to_string(),
                     Error::Status(409, _) if split => t(cx, "remote_mode.cant_split").to_string(),
+                    // An Agentty from before notes doesn't know the word either.
+                    Error::Status(400, _) if note => t(cx, "remote_mode.note_needs_update").to_string(),
                     error => view.describe(&error, cx),
                 });
                 if let Some(session) = view.session.as_mut() {
@@ -1771,6 +1855,7 @@ impl RemoteView {
                     ),
             )
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.render_tabs(cx)).child(self.render_panes(window, cx)))
+            .children(self.render_note(cx))
             .into_any_element()
     }
 
@@ -1817,6 +1902,7 @@ impl RemoteView {
                 let selected = session.workspace == Some(workspace.id);
                 let id = workspace.id;
                 let color = color_of(workspace.color.as_deref());
+                let note = workspace.note.as_deref().and_then(crate::workbench::first_note_line).map(str::to_string);
                 rows.push(
                     div()
                         .id(("remote-ws", id))
@@ -1832,6 +1918,14 @@ impl RemoteView {
                         .when(!selected, |d| d.hover(|s| s.bg(hex(Chrome::HOVER))))
                         .when(workspace.sleeping, |d| d.opacity(0.6))
                         .on_click(cx.listener(move |this, _, window, cx| this.select_workspace(id, window, cx)))
+                        // A right click on a card is where its note is written.
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_note(id, gpui::point(event.position.x, event.position.y + px(8.)), window, cx);
+                            }),
+                        )
                         .child(div().flex_shrink_0().w(px(3.)).h(px(26.)).rounded_full().bg(color.map_or(hex_alpha(0, 0.), hex)))
                         .child(
                             div()
@@ -1849,7 +1943,18 @@ impl RemoteView {
                                         .truncate()
                                         .text_color(hex(Chrome::MUTED))
                                         .child(workspace.branch.clone().unwrap_or_else(|| workspace.folder.clone())),
-                                ),
+                                )
+                                .children(note.map(|line| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .min_w_0()
+                                        .t_caption()
+                                        .text_color(hex(Chrome::MUTED))
+                                        .child(crate::ui::icon("sticky-note", 10., hex(Chrome::MUTED)))
+                                        .child(div().min_w_0().truncate().child(line))
+                                })),
                         )
                         .when(workspace.sleeping, |d| d.child(crate::ui::icon("moon", 12., hex(Chrome::MUTED))))
                         .when(working && waiting == 0, |d| d.child(div().size(px(7.)).rounded_full().bg(hex(Chrome::ORANGE))))

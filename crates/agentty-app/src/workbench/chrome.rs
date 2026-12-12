@@ -1542,6 +1542,7 @@ impl Workbench {
         let attention_bar = (attention && ws.color.is_none()).then_some(Chrome::ATTENTION);
         let attention_dot = attention && ws.color.is_some();
         let pinned = ws.marks.pinned;
+        let has_note = ws.marks.note.is_some();
         // Put to sleep from the menu: the whole card fades, a coloured one included, and a moon
         // beside the name says why. Hovering brings it back to full strength to show it can wake.
         // Nothing running is asleep, whether put to sleep or not opened since Agentty started (the one
@@ -1680,6 +1681,8 @@ impl Workbench {
                     })
                     .when(asleep, |d| d.child(icon("moon", 11., sub_color)))
                     .when(pinned, |d| d.child(icon("pin", 11., sub_color)))
+                    // The lists without lines of their own still say a note is there.
+                    .when(compact && has_note, |d| d.child(icon("sticky-note", 11., sub_color)))
                     // The list view drops the branch/path line below the title to fit more
                     // workspaces on screen; the branch is still worth a glance without opening
                     // the card, so a short form of it rides along the title row instead.
@@ -1758,6 +1761,7 @@ impl Workbench {
                     .child(icon("git-pull-request", 10., color))
                     .child(div().min_w_0().truncate().child(label))
             }))
+            .children((!compact).then(|| self.render_note_line(ws, sub_color, indent, cx)).flatten())
             // What its agents are up to: state, time and tokens, to-dos, subagents.
             .children((!compact).then(|| self.render_session_lines(ws, fill.map(|_| ink), indent, cx)).flatten())
             .children((!compact).then(|| self.render_port_chips(ws, fill, active, indent, cx)).flatten());

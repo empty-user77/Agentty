@@ -32,6 +32,8 @@ A workspace row shows the status of its agents, so you can see which project nee
 
 The state line and the subagents can each be turned off in Workspace Options.
 
+**Note** in a card's menu keeps a few lines of your own with the workspace: what to do when the work is done, who asked for it, which pull request has to land first. The card shows the first line; click it to read and rewrite the rest. What you type is kept as you type, an emptied note is gone, and the note stays with the workspace while it sleeps and after a restart. The remote page shows it on each workspace and edits it from the note button in the header; in remote mode, right-click a workspace.
+
 ### The workspace menu
 
 Right-click a workspace, or click its **⋯**, for what can be done to it. Where an item works on a folder, it is the folder of the pane selected in that workspace.
