@@ -454,6 +454,7 @@ mod tests {
             group_color: None,
             color: None,
             branch: None,
+            note: None,
             folder: "~/app".into(),
             root: std::path::PathBuf::new(),
             sleeping: false,

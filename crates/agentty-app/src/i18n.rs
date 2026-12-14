@@ -367,6 +367,14 @@ strings! {
     "color.more" => ["More colours", "색상 더보기", "もっと表示", "更多颜色", "Mehr Farben"],
     "color.label" => ["Colour", "색상", "カラー", "颜色", "Farbe"],
     "rename" => ["Rename", "이름 변경", "名前を変更", "重命名", "Umbenennen"],
+    "note" => ["Note", "메모", "メモ", "备注", "Notiz"],
+    "note.placeholder" => [
+        "What to remember about this work",
+        "이 작업에서 기억해 둘 것",
+        "この作業で覚えておくこと",
+        "这项工作要记住的事",
+        "Was du dir zu dieser Arbeit merken willst"
+    ],
     "workspace.menu.title" => ["Workspace", "작업공간", "ワークスペース", "工作区", "Arbeitsbereich"],
     "workspace.open_in" => ["Open In", "다음에서 열기", "次で開く", "打开方式", "Öffnen in"],
     "workspace.open_failed" => ["Could not open it in {app}: {error}", "{app}에서 열지 못했어요: {error}", "{app} で開けませんでした: {error}", "无法用 {app} 打开：{error}", "Öffnen in {app} nicht möglich: {error}"],
@@ -2380,6 +2388,13 @@ strings! {
     "remote_mode.upload_failed" => ["Couldn't send {name}.", "{name}: 보내지 못했습니다.", "{name} を送信できませんでした。", "无法发送 {name}。", "{name} konnte nicht gesendet werden."],
     "remote_mode.upload_unsupported" => ["{name}: this kind of file can't be sent.", "{name}: 보낼 수 없는 파일 형식입니다.", "{name}: この種類のファイルは送信できません。", "{name}：无法发送这种类型的文件。", "{name}: Dieser Dateityp kann nicht gesendet werden."],
     "remote_mode.upload_too_large" => ["{name} is too large (25 MB at most).", "{name}: 파일이 너무 큽니다(최대 25MB).", "{name} は大きすぎます（最大 25 MB）。", "{name} 太大（最大 25 MB）。", "{name} ist zu groß (höchstens 25 MB)."],
+    "remote_mode.note_needs_update" => [
+        "The Agentty on that computer needs an update to keep notes.",
+        "메모를 남기려면 그 컴퓨터의 Agentty를 업데이트해야 합니다.",
+        "メモを残すには、そのコンピュータの Agentty をアップデートしてください。",
+        "要保存备注，需要先更新那台电脑上的 Agentty。",
+        "Für Notizen muss Agentty auf dem anderen Computer aktualisiert werden."
+    ],
     "remote_mode.cant_split" => ["This tab can't be split any further.", "이 탭은 더 분할할 수 없습니다.", "このタブはこれ以上分割できません。", "此标签页无法再分屏。", "Dieser Tab lässt sich nicht weiter teilen."],
     "remote_mode.needs_tailscale" => ["Remote mode reaches your other computer over Tailscale, signed in to the same account on both.", "원격 모드는 Tailscale로 다른 컴퓨터에 연결합니다. 두 컴퓨터가 같은 계정으로 로그인되어 있어야 합니다.", "リモートモードは Tailscale 経由でほかのコンピューターに接続します。両方で同じアカウントにサインインしてください。", "远程模式通过 Tailscale 连接你的另一台电脑，两台电脑需登录同一账号。", "Der Fernmodus erreicht deinen anderen Computer über Tailscale; auf beiden muss dasselbe Konto angemeldet sein."],
     "remote_mode.sleeping" => ["This workspace is asleep.", "잠든 작업공간입니다.", "このワークスペースはスリープ中です。", "此工作区已休眠。", "Dieser Arbeitsbereich schläft."],

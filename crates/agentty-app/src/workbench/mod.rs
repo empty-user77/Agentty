@@ -48,6 +48,8 @@ mod layout;
 pub(crate) mod log_panel;
 mod login_mark;
 pub mod mini;
+mod note;
+pub use note::{first_line as first_note_line, kept as kept_note, NOTE_MAX};
 mod notices;
 mod notify_settings;
 mod office;
@@ -600,6 +602,8 @@ pub struct Workbench {
     tab_hover: Option<SharedString>,
     /// The TODO list of the active workspace, open below its button.
     todo_menu: Option<gpui::Point<Pixels>>,
+    /// A workspace's note, open to write in.
+    note_editor: Option<note::NoteEditor>,
     /// Right-click menu on a split pane's header.
     pane_menu: Option<(Pane, gpui::Point<Pixels>)>,
     about_open: bool,
@@ -1061,6 +1065,7 @@ impl Workbench {
             file_tab_menu: None,
             tab_hover: None,
             todo_menu: None,
+            note_editor: None,
             pane_menu: None,
             about_open: false,
             close_confirm: None,
@@ -4253,6 +4258,7 @@ impl Render for Workbench {
             .children(self.render_tab_menu(window, cx))
             .children(self.render_file_tab_menu(window, cx))
             .children(self.render_todo_menu(window, cx))
+            .children(self.render_note_editor(window, cx))
             .children(self.render_pane_menu(cx))
             .children(crate::context_menu::render(window, cx))
             .children(self.render_run_menu(window, cx))
@@ -5227,6 +5233,7 @@ impl Workbench {
                     cx.notify();
                 }
             }
+            "note" => self.debug_note(argument, window, cx),
             // `sleep-workspace <index>`: the menu's "Sleep" on that workspace.
             "sleep-workspace" => {
                 if let Some(id) = argument.trim().parse::<usize>().ok().and_then(|i| self.workspaces.get(i)).map(|ws| ws.id) {

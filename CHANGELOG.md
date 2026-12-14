@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format follows
 - A workspace card says when another open pull request changes the same files as its own: **Same files as #12**
   under the pull request line, with the files both change on hover and the other pull request a ⌘-click away.
   Pull requests stacked on each other are left out.
+- A note on each workspace: **Note** in the card's menu keeps a few lines of your own with it (what to do at the
+  end, who asked, which pull request lands first). The card shows the first line, a click opens the rest, and the
+  note stays through sleep and a restart. The remote page and remote mode show and edit it too (remote mode by a
+  right click on a workspace; it needs this version on the other computer).
 
 ### Changed
 - After Agentty restarts (quit and opened again, or an update), the workspaces that were running and were worked
