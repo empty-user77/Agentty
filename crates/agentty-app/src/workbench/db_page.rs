@@ -16,7 +16,7 @@ use crate::text_input::TextInput;
 use crate::theme::{hex, hex_alpha, Chrome};
 use crate::ui::{action_button, icon, tilde, Tooltip, TypeScale};
 use agentty_db::engine::{QueryResult, Session, TableInfo};
-use agentty_db::guard::{classify_mongo, classify_sql, MongoOp, Verdict};
+use agentty_db::guard::{classify_mongo, classify_sql, read_caveat, Caveat, MongoOp, Verdict};
 use agentty_db::model::{ConnectionConfig, Engine, Missing};
 use agentty_db::store::{self, Connection, Source};
 use gpui::{div, prelude::*, px, AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, SharedString, Window};
@@ -97,6 +97,19 @@ impl Job {
         match self {
             Job::Sql(sql) => classify_sql(engine, sql),
             Job::Mongo { op, args, .. } => classify_mongo(*op, Some(args)),
+        }
+    }
+
+    /// Why a job that reads on the face of it asks all the same, for the approval dialog.
+    fn caveat(&self, engine: Engine) -> Option<Caveat> {
+        match self {
+            Job::Sql(sql) => read_caveat(engine, sql),
+            // A filter that runs code, or a stage that writes or that the reader doesn't know.
+            Job::Mongo { op, args, .. } => {
+                let reads =
+                    matches!(op, MongoOp::Find | MongoOp::Aggregate | MongoOp::Count | MongoOp::Distinct | MongoOp::ListCollections);
+                (reads && classify_mongo(*op, Some(args)) == Verdict::Write).then_some(Caveat::Unclear)
+            }
         }
     }
 
@@ -1641,7 +1654,16 @@ impl Workbench {
         let approval = self.db.approvals.front()?;
         let id = approval.id;
         let waiting = self.db.approvals.len() - 1;
-        let kind = if approval.verdict == Verdict::Ddl { t(cx, "db.kind_ddl") } else { t(cx, "db.kind_write") };
+        // A read that asks says why, instead of "data change" over a SELECT.
+        let caveat = approval.job.caveat(approval.connection.config.engine);
+        let kind = match (&caveat, approval.verdict) {
+            (_, Verdict::Ddl) => t(cx, "db.kind_ddl").to_string(),
+            (Some(Caveat::Calls(name)), _) => tf(cx, "db.kind_read_calls", &[("name", name)]),
+            (Some(Caveat::Holds(word)), _) => tf(cx, "db.kind_read_holds", &[("word", word)]),
+            (Some(Caveat::Unclear), _) => t(cx, "db.kind_read_unclear").to_string(),
+            (None, _) => t(cx, "db.kind_write").to_string(),
+        };
+        let note = if caveat.is_some() { "db.approve_note_read" } else { "db.approve_note" };
         let button = |id: &'static str, label: String, danger: bool| {
             div()
                 .id(id)
@@ -1709,7 +1731,7 @@ impl Workbench {
                                 .gap_1()
                                 .child(detail(t(cx, "db.approve_asker"), approval.asker.clone(), Chrome::FOREGROUND))
                                 .child(detail(t(cx, "db.approve_conn"), approval.connection.config.summary(), Chrome::FOREGROUND))
-                                .child(detail(t(cx, "db.approve_kind"), kind.to_string(), Chrome::ERROR)),
+                                .child(detail(t(cx, "db.approve_kind"), kind, Chrome::ERROR)),
                         )
                         .child(
                             div()
@@ -1727,7 +1749,7 @@ impl Workbench {
                                 .copyable(approval.job.describe())
                                 .child(approval.job.describe()),
                         )
-                        .child(div().t_caption().text_color(hex(Chrome::MUTED)).child(t(cx, "db.approve_note")))
+                        .child(div().t_caption().text_color(hex(Chrome::MUTED)).child(t(cx, note)))
                         .child(
                             div()
                                 .flex()

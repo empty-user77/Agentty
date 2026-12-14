@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
   still waits to be opened.
 
 ### Fixed
+- The approval dialog for a database statement called a `SELECT` a "data change" when it asked about one. It now
+  says why a read asks: the function it calls, the word it holds (`INTO`, `FOR UPDATE`, …), or that it could not
+  be confirmed as a plain read.
 - A workspace opened shortly before Agentty was killed (an update's restart, a crash) is remembered as open, and
   as the one in front.
 

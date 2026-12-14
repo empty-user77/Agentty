@@ -436,19 +436,52 @@ pub fn returns_rows(engine: Engine, sql: &str) -> bool {
 /// Classifies one SQL statement. The engine decides how the text is read: a comment in one dialect
 /// is an operator in another, and a statement the reader mis-lexes is a statement it mis-classifies.
 pub fn classify_sql(engine: Engine, sql: &str) -> Verdict {
-    let Some(text) = normalize(engine, sql) else { return Verdict::Write };
+    judge_sql(engine, sql).0
+}
+
+/// Why a statement that starts like a read asks all the same — what the approval dialog tells the
+/// user, who would otherwise read "data change" over a `SELECT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caveat {
+    /// It calls code the reader doesn't know (a stored function, an extension, a package).
+    Calls(String),
+    /// It holds a word that writes, locks or reaches outside the query (`INTO`, `FOR UPDATE`, …).
+    Holds(String),
+    /// It can't be read with certainty: several statements, a backslash in a string, an executable
+    /// comment, dollar quoting, an unterminated quote.
+    Unclear,
+}
+
+/// The caveat of a statement that starts like a read and still needs approval; `None` for a plain
+/// read, and for a statement that is a write or a schema change on the face of it.
+pub fn read_caveat(engine: Engine, sql: &str) -> Option<Caveat> {
+    judge_sql(engine, sql).1
+}
+
+/// The first word of the raw text, for a statement the reader gave up on.
+fn starts_like_a_read(sql: &str) -> bool {
+    let word: String = sql.trim_start().chars().take_while(|c| c.is_alphabetic()).flat_map(char::to_uppercase).collect();
+    READ_STARTS.contains(&word.as_str())
+}
+
+fn judge_sql(engine: Engine, sql: &str) -> (Verdict, Option<Caveat>) {
+    let Some(text) = normalize(engine, sql) else {
+        return (Verdict::Write, starts_like_a_read(sql).then_some(Caveat::Unclear));
+    };
     let words: Vec<&str> = text.split_whitespace().collect();
-    let Some(first) = words.first().copied() else { return Verdict::Write };
+    let Some(first) = words.first().copied() else { return (Verdict::Write, None) };
     if DDL_STARTS.contains(&first) {
-        return Verdict::Ddl;
+        return (Verdict::Ddl, None);
     }
     if !READ_STARTS.contains(&first) {
-        return Verdict::Write;
+        return (Verdict::Write, None);
     }
     // EXPLAIN ANALYZE runs the statement it explains — in PostgreSQL also as `EXPLAIN (ANALYZE) …`,
     // and Oracle's `EXPLAIN PLAN FOR …` writes its rows into PLAN_TABLE.
-    if first == "EXPLAIN" && (words.iter().any(|w| w.starts_with("ANALY")) || words.get(1) == Some(&"PLAN")) {
-        return Verdict::Write;
+    if first == "EXPLAIN" {
+        if let Some(word) = words.iter().find(|w| w.starts_with("ANALY")).or(words.get(1).filter(|w| **w == "PLAN")) {
+            return (Verdict::Write, Some(Caveat::Holds(word.to_string())));
+        }
     }
     // A call into code the reader doesn't know: `name (` where `name` is neither a keyword nor a
     // built-in that only computes. `(` and `)` are tokens of their own, so a call is always the
@@ -459,23 +492,26 @@ pub fn classify_sql(engine: Engine, sql: &str) -> Verdict {
             let known = PAREN_KEYWORDS.contains(&name) || READ_FUNCTIONS.contains(&name);
             let is_name = name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '.');
             if is_name && !known {
-                return Verdict::Write;
+                return (Verdict::Write, Some(Caveat::Calls(name.trim_start_matches('.').to_string())));
             }
         }
     }
     // Write words are matched against whole tokens, not as substrings of the joined text: a word
     // glued to a `.` (`orders_seq.NEXTVAL`) must still count.
     let tokens: Vec<&str> = words.iter().map(|w| w.trim_start_matches('.')).collect();
-    if WRITE_WORDS.iter().any(|w| match w.split_once(' ') {
+    let matched = |w: &&str| match w.split_once(' ') {
         // Two-word entries (`FOR UPDATE`) are adjacent tokens.
-        Some((a, b)) => tokens.windows(2).any(|pair| pair[0] == a && pair[1] == b),
+        Some((a, b)) => tokens.windows(2).any(|pair| pair[0] == a && pair[1] == b).then(|| w.to_string()),
         // A prefix entry (`DBMS_`, `UTL_`) matches any token that starts with it.
-        None if w.ends_with('_') => tokens.iter().any(|t| t.starts_with(w)),
-        None => tokens.contains(w),
-    }) {
-        return Verdict::Write;
+        None if w.ends_with('_') => tokens.iter().find(|t| t.starts_with(*w)).map(|t| t.to_string()),
+        None => tokens.contains(w).then(|| w.to_string()),
+    };
+    // The longest entry names it best: `FOR UPDATE` rather than the `UPDATE` inside it.
+    let held = WRITE_WORDS.iter().filter_map(matched).max_by_key(|word| word.len());
+    match held {
+        Some(word) => (Verdict::Write, Some(Caveat::Holds(word))),
+        None => (Verdict::Read, None),
     }
-    Verdict::Read
 }
 
 /// The statement upper-cased with comments, string literals and quoted names blanked, so only its
@@ -736,6 +772,29 @@ mod tests {
             assert_eq!(other, first, "{engine:?} and {first_engine:?} disagree on {sql}");
         }
         first
+    }
+
+    #[test]
+    fn a_read_that_asks_says_why() {
+        let caveat = |sql: &str| read_caveat(Engine::MySql, sql);
+        // Plain reads, and statements that are a change on the face of it, carry none.
+        assert_eq!(caveat("SELECT COUNT(*) FROM orders"), None);
+        assert_eq!(caveat("UPDATE orders SET paid = 1"), None);
+        assert_eq!(caveat("DROP TABLE orders"), None);
+        assert_eq!(caveat("UPDATE t SET a = 'x\\'"), None);
+
+        assert_eq!(caveat("SELECT my_total(id) FROM orders"), Some(Caveat::Calls("MY_TOTAL".into())));
+        assert_eq!(caveat("select billing.total(id) from orders"), Some(Caveat::Calls("TOTAL".into())));
+        assert_eq!(caveat("SELECT REPLACE(name, 'a', 'b') FROM users"), Some(Caveat::Calls("REPLACE".into())));
+        assert_eq!(caveat("SELECT * FROM orders WHERE id = 1 FOR UPDATE"), Some(Caveat::Holds("FOR UPDATE".into())));
+        assert_eq!(caveat("SELECT * INTO backup FROM orders"), Some(Caveat::Holds("INTO".into())));
+        assert_eq!(caveat("EXPLAIN ANALYZE SELECT 1"), Some(Caveat::Holds("ANALYZE".into())));
+        assert_eq!(caveat("  select 'a\\b'"), Some(Caveat::Unclear));
+        assert_eq!(caveat("SELECT 1; SELECT 2"), Some(Caveat::Unclear));
+        // Whatever the caveat says, the verdict stays the one that asks.
+        for sql in ["SELECT my_total(id) FROM orders", "SELECT 'a\\b'", "SELECT * FROM t FOR UPDATE"] {
+            assert_eq!(verdict(sql), Verdict::Write, "{sql}");
+        }
     }
 
     #[test]

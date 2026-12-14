@@ -269,12 +269,40 @@ strings! {
     "db.approve_kind" => ["Type", "종류", "種類", "类型", "Art"],
     "db.kind_write" => ["data change", "데이터 변경", "データ変更", "数据修改", "Datenänderung"],
     "db.kind_ddl" => ["schema change (DDL)", "스키마 변경(DDL)", "スキーマ変更(DDL)", "结构变更（DDL）", "Schemaänderung (DDL)"],
+    "db.kind_read_calls" => [
+        "read that calls {name}()",
+        "조회 · {name}() 함수 호출",
+        "参照 · {name}() の呼び出し",
+        "查询 · 调用 {name}()",
+        "Lesezugriff · ruft {name}() auf"
+    ],
+    "db.kind_read_holds" => [
+        "read with {word}",
+        "조회 · {word} 포함",
+        "参照 · {word} を含む",
+        "查询 · 含 {word}",
+        "Lesezugriff · mit {word}"
+    ],
+    "db.kind_read_unclear" => [
+        "not confirmed as a plain read",
+        "단순 조회로 확인되지 않음",
+        "単純な参照と確認できません",
+        "无法确认为单纯查询",
+        "nicht als reiner Lesezugriff bestätigt"
+    ],
     "db.approve_note" => [
-        "It runs exactly as shown, only if you press Execute. Reads never need this.",
-        "실행을 눌러야만 위 내용 그대로 실행됩니다. 조회는 승인이 필요 없습니다.",
-        "「実行」を押した場合のみ、表示どおりに実行されます。参照には承認は不要です。",
-        "只有点击“执行”才会按上面内容执行。查询不需要批准。",
-        "Sie wird genau so ausgeführt wie angezeigt, nur wenn du auf Ausführen drückst. Lesezugriffe brauchen das nie."
+        "It runs exactly as shown, only if you press Execute. Plain reads never need this.",
+        "실행을 눌러야만 위 내용 그대로 실행됩니다. 단순 조회는 승인이 필요 없습니다.",
+        "「実行」を押した場合のみ、表示どおりに実行されます。単純な参照には承認は不要です。",
+        "只有点击“执行”才会按上面内容执行。单纯的查询不需要批准。",
+        "Sie wird genau so ausgeführt wie angezeigt, nur wenn du auf Ausführen drückst. Reine Lesezugriffe brauchen das nie."
+    ],
+    "db.approve_note_read" => [
+        "It runs exactly as shown, only if you press Execute. A read asks too when it could do more than read: a function Agentty doesn't know, a lock, or text it can't read with certainty.",
+        "실행을 눌러야만 위 내용 그대로 실행됩니다. 조회라도 읽기 이상의 일을 할 수 있으면 묻습니다: Agentty가 모르는 함수, 잠금, 확실히 읽을 수 없는 내용.",
+        "「実行」を押した場合のみ、表示どおりに実行されます。参照でも読み取り以上のことができる場合は確認します: Agentty が知らない関数、ロック、確実に読み取れない内容。",
+        "只有点击“执行”才会按上面内容执行。查询如果可能不只是读取，也会询问：Agentty 不认识的函数、锁，或无法确定读懂的内容。",
+        "Sie wird genau so ausgeführt wie angezeigt, nur wenn du auf Ausführen drückst. Auch ein Lesezugriff fragt, wenn er mehr als lesen könnte: eine Funktion, die Agentty nicht kennt, eine Sperre oder Text, der sich nicht sicher lesen lässt."
     ],
     "db.execute" => ["Execute", "실행", "実行", "执行", "Ausführen"],
     "db.expired" => [
