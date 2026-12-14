@@ -48,6 +48,21 @@ pub(super) struct TabRun {
 pub const STATUS_BAR_HEIGHT: f32 = 26.;
 /// The pull request and the subagents on a card open on ⌘-click only; a plain click belongs to the card.
 pub(super) const PR_LINK_HINT: &str = "⌘ click → open";
+
+/// What the tooltip of a card's "same files" line says: a line per pull request with the files
+/// both change, the ones not named counted.
+fn overlap_told(overlaps: &[agentty_bridge::github::Overlap]) -> String {
+    overlaps
+        .iter()
+        .map(|other| {
+            let rest = other.count.saturating_sub(other.files.len());
+            let files = other.files.join(", ");
+            let files = if rest > 0 { format!("{files} +{rest}") } else { files };
+            format!("#{} {} — {files}", other.number, other.title)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 /// How close to the sidebar's edge a dragged card has to come for the list to scroll, and how far
 /// it scrolls per tick at the very edge.
 const DRAG_EDGE: f32 = 44.;
@@ -1374,6 +1389,17 @@ impl Workbench {
             .as_ref()
             .and_then(|branch| Some((self.repo_root_of(&cwd)?.to_path_buf(), branch.clone())))
             .and_then(|(repo, branch)| self.pull_request_of(&repo, &branch).cloned());
+        // Other open pull requests on the same files: the line's words, its tooltip (each with the
+        // files shared), and the first one's page.
+        let overlaps = pull_request.as_ref().filter(|pr| pr.is_open()).and_then(|pr| {
+            let first = pr.overlaps.first()?;
+            let n = first.number.to_string();
+            let label = match pr.overlaps.len() - 1 {
+                0 => tf(cx, "pr.overlap", &[("n", &n)]),
+                more => tf(cx, "pr.overlap_more", &[("n", &n), ("more", &more.to_string())]),
+            };
+            Some((label, overlap_told(&pr.overlaps), first.url.clone()))
+        });
         // A pane running a turn, or — for a plugin's workspace — any of its automations reporting
         // `working` (it may be doing something out of sight, in the browser or over the network,
         // with no pane of its own running).
@@ -1759,6 +1785,31 @@ impl Workbench {
                         }
                     }))
                     .child(icon("git-pull-request", 10., color))
+                    .child(div().min_w_0().truncate().child(label))
+            }))
+            .children(overlaps.filter(|_| !compact).map(|(label, told, url)| {
+                // Orange as "under way": nothing is broken yet, whichever lands second may have to merge.
+                let color = if ws_colored { hex_alpha(ink, 0.9) } else { hex(Chrome::ORANGE) };
+                div()
+                    .id(("workspace-pr-overlap", id as usize))
+                    .pl(indent)
+                    .pt_0p5()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .t_caption()
+                    .cursor_pointer()
+                    .text_color(color)
+                    .hover(|s| s.opacity(0.8))
+                    .tooltip(crate::ui::Tooltip::text(told, Some(PR_LINK_HINT)))
+                    // Only on ⌘-click, as the pull request's own line.
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if crate::keymap::link_modifier(&event.modifiers()) {
+                            cx.stop_propagation();
+                            this.open_link(url.clone(), cx);
+                        }
+                    }))
+                    .child(icon("copy", 10., color))
                     .child(div().min_w_0().truncate().child(label))
             }))
             .children((!compact).then(|| self.render_note_line(ws, sub_color, indent, cx)).flatten())

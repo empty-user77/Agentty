@@ -2015,6 +2015,14 @@ strings! {
     "pr.checks_running" => ["PR #{n} · checks running", "PR #{n} · 체크 진행 중", "PR #{n} · チェック実行中", "PR #{n} · 检查进行中", "PR #{n} · Checks laufen"],
     "pr.review" => ["PR #{n} · awaiting review", "PR #{n} · 리뷰 대기", "PR #{n} · レビュー待ち", "PR #{n} · 等待审查", "PR #{n} · wartet auf Review"],
     "pr.ready" => ["PR #{n} · ready to merge", "PR #{n} · 병합 가능", "PR #{n} · マージ可能", "PR #{n} · 可合并", "PR #{n} · bereit zum Mergen"],
+    "pr.overlap" => ["Same files as #{n}", "같은 파일 수정: #{n}", "#{n} と同じファイルを変更", "与 #{n} 改动相同文件", "Gleiche Dateien wie #{n}"],
+    "pr.overlap_more" => [
+        "Same files as #{n} +{more}",
+        "같은 파일 수정: #{n} 외 {more}개",
+        "#{n} ほか {more} 件と同じファイルを変更",
+        "与 #{n} 等另外 {more} 个 PR 改动相同文件",
+        "Gleiche Dateien wie #{n} +{more}"
+    ],
     "pr.merged" => ["PR #{n} merged", "PR #{n} 병합됨", "PR #{n} マージ済み", "PR #{n} 已合并", "PR #{n} zusammengeführt"],
     "pr.closed" => ["PR #{n} closed", "PR #{n} 닫힘", "PR #{n} クローズ", "PR #{n} 已关闭", "PR #{n} geschlossen"],
     "count.tabs" => ["{n} tabs", "탭 {n}개", "タブ {n}", "{n} 个标签页", "{n} Tabs"],
