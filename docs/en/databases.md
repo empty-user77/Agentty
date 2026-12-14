@@ -34,7 +34,7 @@ Every statement is classified before it runs:
 - A **read** — a single statement starting with `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `WITH … SELECT`, `VALUES` or `TABLE`, containing no write keyword — runs immediately and shows its rows.
 - **Everything else queues for approval.** The page shows who asked, which connection, what kind of statement and the exact text. It runs only when you press **Execute**. The agent's command waits for your answer for up to 15 minutes.
 
-The classifier is deliberately suspicious: several statements at once, executable comments, dollar quoting, an unterminated quote, or a call to anything but a known pure built-in (`COUNT`, `COALESCE`, `DATE_FORMAT`, …) all need approval. Stored functions and extensions can write even inside a read-only transaction, so they are never auto-approved.
+The classifier is deliberately suspicious: several statements at once, executable comments, dollar quoting, an unterminated quote, or a call to anything but a known pure built-in (`COUNT`, `COALESCE`, `DATE_FORMAT`, …) all need approval. Stored functions and extensions can write even inside a read-only transaction, so they are never auto-approved. When a statement that starts like a read asks, the dialog names the reason instead of calling it a data change: the function it calls, the word it holds (`INTO`, `FOR UPDATE`, …), or that it could not be confirmed as a plain read.
 
 For MongoDB, `find`, `count`, `distinct`, `listCollections` and aggregations built only from known read stages count as reads; `$out`, `$merge` or an unknown stage need approval.
 
