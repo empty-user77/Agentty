@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.16] - 2026-12-15
+
 ### Added
 - A workspace card says when another open pull request changes the same files as its own: **Same files as #12**
   under the pull request line, with the files both change on hover and the other pull request a ⌘-click away.
