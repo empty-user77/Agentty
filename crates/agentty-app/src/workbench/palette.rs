@@ -226,6 +226,7 @@ impl Workbench {
         for (page, key, shortcut) in [
             (Page::Flow, "page.flow", crate::shortcuts::hint("flow", cx).unwrap_or("")),
             (Page::Board, "page.board", ""),
+            (Page::Bots, "page.bots", ""),
             (Page::Browsers, "page.monitoring", crate::shortcuts::hint("monitoring", cx).unwrap_or("")),
             (Page::Usage, "page.usage", ""),
             (Page::Processes, "page.processes", ""),
