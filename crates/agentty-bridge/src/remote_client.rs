@@ -653,6 +653,9 @@ pub struct Workspace {
     pub color: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
+    /// The note its owner keeps on it (an Agentty from before notes sends none).
+    #[serde(default)]
+    pub note: Option<String>,
     #[serde(default)]
     pub folder: String,
     #[serde(default)]

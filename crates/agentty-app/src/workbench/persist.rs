@@ -197,6 +197,9 @@ pub struct WorkspaceMarks {
     /// The workspace this one is listed under (its parent working tree, as the user set it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u64>,
+    /// The user's own note on the workspace: its first line is on the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -882,17 +885,18 @@ mod tests {
         assert!(snapshot.parked.is_empty());
     }
 
-    /// Pinned, unread and the parent come back after a restart; a card with none of them writes
+    /// Pinned, unread, the parent and the note come back after a restart; a card with none of them writes
     /// none of them.
     #[test]
     fn menu_marks_survive_the_round_trip() {
         let plain: WorkspaceSnapshot = serde_json::from_str(r#"{"id":1,"cwd":"/tmp","tabs":[]}"#).unwrap();
         assert_eq!(plain.marks, WorkspaceMarks::default());
         let written = serde_json::to_string(&plain).unwrap();
-        assert!(!written.contains("pinned") && !written.contains("parent"), "{written}");
-        let marked = WorkspaceSnapshot { marks: WorkspaceMarks { pinned: true, unread: true, asleep: true, parent: Some(7) }, ..plain };
+        assert!(!written.contains("pinned") && !written.contains("parent") && !written.contains("note"), "{written}");
+        let marks = WorkspaceMarks { pinned: true, unread: true, asleep: true, parent: Some(7), note: Some("tag it\nask Mina".into()) };
+        let marked = WorkspaceSnapshot { marks: marks.clone(), ..plain };
         let back: WorkspaceSnapshot = serde_json::from_str(&serde_json::to_string(&marked).unwrap()).unwrap();
-        assert_eq!(back.marks, WorkspaceMarks { pinned: true, unread: true, asleep: true, parent: Some(7) });
+        assert_eq!(back.marks, marks);
     }
 
     #[test]

@@ -302,6 +302,12 @@ button:disabled { opacity: .5; cursor: default; }
 @media (min-width: 700px) {
   .sheet { left: 50%; right: auto; bottom: auto; top: 30%; width: 360px; transform: translateX(-50%); border: 1px solid var(--border); border-radius: 14px; }
 }
+.note-sheet textarea { width: 100%; resize: none; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); line-height: 1.4; }
+.note-actions { display: flex; gap: 8px; }
+.note-actions button { flex: 1; }
+.note-button { color: var(--muted); }
+.note-button.on { color: var(--accent); }
+.ws-card .note { font-size: 12px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-title { font-weight: 600; padding: 0 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-choices { display: flex; flex-direction: column; gap: 6px; }
 .sheet-choice { display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px; }

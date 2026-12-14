@@ -575,9 +575,9 @@ impl Workbench {
         .iter()
         .filter(|on| **on)
         .count() as f32;
-        // header + rename, open in + copy path, pin + unread, new group, parent, delete, view trash,
+        // header + rename + note, open in + copy path, pin + unread, new group, parent, delete, view trash,
         // plus the rows that come and go, and five rules, inside the popover's padding.
-        12. + 24. + ROW + COLOUR_BLOCK + palette + ROW * (2. + 2. + 1. + 1. + 1. + 1. + optional) + RULE * 5.
+        12. + 24. + ROW + COLOUR_BLOCK + palette + ROW * (3. + 2. + 1. + 1. + 1. + 1. + optional) + RULE * 5.
     }
 
     /// Hovering a menu row unfolds its flyout, or folds away the one that is open.
@@ -616,6 +616,12 @@ impl Workbench {
                 .child(row("wm-rename", "pencil", t(cx, "rename"), false).on_hover(hover(None, cx)).on_click(
                     cx.listener(move |this, _: &ClickEvent, window, cx| this.start_rename(RenameTarget::Workspace(id), window, cx)),
                 ))
+                .child(row("wm-note", "sticky-note", t(cx, "note"), false).on_hover(hover(None, cx)).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        let at = window.mouse_position();
+                        this.open_note(id, gpui::point(at.x - px(12.), at.y + px(12.)), window, cx);
+                    },
+                )))
                 .child(div().id("wm-color").on_hover(hover(None, cx)).child(self.render_color_row(
                     "wm",
                     ColorTarget::Workspace(id),

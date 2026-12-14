@@ -192,6 +192,8 @@ pub enum Command {
     /// the Plugins page does. On never grants what it asks for: one the user hasn't allowed waits
     /// for the answer at the Mac.
     Plugin { id: String, enabled: bool },
+    /// A workspace's note rewritten (`None`: taken away), as writing in it at the Mac does.
+    Note { workspace: u64, text: Option<String> },
 }
 
 /// What the page may ask of the orchestrator. Ids and stages were checked against the board; the
@@ -258,6 +260,7 @@ impl Command {
             | Command::OpenFolder { .. }
             | Command::OpenPort { .. }
             | Command::Plugin { .. }
+            | Command::Note { .. }
             | Command::Orchestration(_) => None,
         }
     }
@@ -416,6 +419,9 @@ struct WorkspaceBody {
     /// For `split`: below the pane instead of to its right.
     #[serde(default)]
     down: bool,
+    /// For `note`: what the workspace's note says now; empty takes it away.
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1778,13 +1784,24 @@ impl Hub {
         // A chat tab's panes are its team, and a tab holds only so many terminals.
         let splittable = tab.is_some_and(|tab| tab.chat.is_none() && tab.panes.len() < MAX_SPLIT_PANES) && !shown.sleeping;
         drop(view);
-        if body.pane.is_some() && !matches!(body.action.as_str(), "close" | "split") || body.down && body.action != "split" {
+        if body.pane.is_some() && !matches!(body.action.as_str(), "close" | "split")
+            || body.down && body.action != "split"
+            || body.note.is_some() != (body.action == "note")
+        {
             return Response::json(400, &json!({ "error": "bad request" }));
         }
         let command = match (body.action.as_str(), body.tool.as_str()) {
             ("wake", "") => Command::Wake { workspace: body.workspace },
             ("sleep", "") => Command::Sleep { workspace: body.workspace },
             ("trash", "") => Command::Trash { workspace: body.workspace },
+            // Text of a note's size, in lines: nothing a terminal or a card would stumble over.
+            ("note", "") => {
+                let text = body.note.unwrap_or_default();
+                if text.len() > crate::workbench::NOTE_MAX || text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+                    return Response::json(400, &json!({ "error": "bad request" }));
+                }
+                Command::Note { workspace: body.workspace, text: crate::workbench::kept_note(&text) }
+            }
             ("close", "") => {
                 let Some(pane) = body.pane else { return Response::json(400, &json!({ "error": "bad request" })) };
                 if !tab_found {
@@ -2764,6 +2781,7 @@ mod tests {
             group_color: None,
             color: None,
             branch: None,
+            note: None,
             folder: "~/repo".into(),
             root: std::path::PathBuf::new(),
             sleeping: true,
@@ -2946,6 +2964,33 @@ mod tests {
         assert_eq!(last, 429);
         hub.shutdown();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_note_is_rewritten_only_on_a_workspace_the_page_is_shown() {
+        let hub = hub("secret-password");
+        hub.publish(vec![workspace(3)], Vec::new(), Vec::new());
+        let cookie = sign_in(&hub, "secret-password");
+        let act = |body: serde_json::Value| send(&hub, &Req { cookie: Some(cookie.clone()), ..Req::post("/api/workspace", body) }.raw()).0;
+
+        assert_eq!(act(json!({ "workspace": 3, "action": "note", "note": "tag when CI is green\nask Mina" })), 200);
+        assert_eq!(act(json!({ "workspace": 3, "action": "note", "note": "  " })), 200, "emptied: taken away");
+        assert_eq!(
+            hub.take_commands(),
+            vec![
+                Command::Note { workspace: 3, text: Some("tag when CI is green\nask Mina".into()) },
+                Command::Note { workspace: 3, text: None }
+            ]
+        );
+
+        assert_eq!(act(json!({ "workspace": 4, "action": "note", "note": "x" })), 404, "a workspace the page is not shown");
+        assert_eq!(act(json!({ "workspace": 3, "action": "note" })), 400, "what it says is not left out");
+        assert_eq!(act(json!({ "workspace": 3, "action": "sleep", "note": "x" })), 400, "a note is for the note");
+        assert_eq!(act(json!({ "workspace": 3, "action": "note", "note": "a\u{1b}[2Jb" })), 400, "no control characters");
+        assert_eq!(act(json!({ "workspace": 3, "action": "note", "note": "가".repeat(crate::workbench::NOTE_MAX) })), 400, "too long");
+        assert_eq!(act(json!({ "workspace": 3, "action": "note", "note": "x", "tool": "shell" })), 400);
+        assert!(hub.take_commands().is_empty());
+        hub.shutdown();
     }
 
     #[test]
