@@ -54,6 +54,8 @@ pub const DEVICE_SETTINGS: &[&str] = &[
     "onboardingDone",
     "updateLaterVersion",
     "updateLaterUntil",
+    // A permission given on this computer: an import must not give it on another one.
+    "outsideRun",
 ];
 
 /// A configuration file beside `settings.json`.

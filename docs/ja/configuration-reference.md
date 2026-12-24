@@ -64,6 +64,7 @@ Agentty はすべてを `~/.agentty/` に保存します。ほとんどは**設�
 | `resumeBar` | 以前のセッションがあるフォルダに入ったら再開を提案 |
 | `autoWorktree` | 作業中のプロジェクトの 2 つ目のセッションに専用ワークツリー |
 | `agentTasks` | エージェントが並列タスクの開始を要求できるようにし、毎回確認 |
+| `outsideRun` | Agentty の外からの `agentty run`: `ask`（既定）、`allow`、`off`。書き出した設定には含まれません |
 | `orchestration` | オーケストレーションを使う。オフで開始メニューと表示をすべて隠す |
 | `orchestrationProfile` | 新しいオーケストレーションの既定モデル: `balanced`、`quality`、`economy` |
 | `orchestrationHelpersOff` | 新しいオーケストレーションが既定で外す他のエージェント（`codex`、`gemini`、`agy`） |

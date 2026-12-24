@@ -27,6 +27,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "browser",
     "signal",
     "tasks",
+    "run",
     "plan",
     "db",
     "worktree-for",
@@ -99,6 +100,10 @@ pub fn help() -> String {
 Usage: agentty [command]
 
 Without a command, opens Agentty (or brings the running one forward).
+From any terminal or script:
+
+  agentty run …           start an agent with a prompt (agentty run --help)
+
 Inside an Agentty terminal:
 
   agentty browser …       drive the in-app browser (agentty browser --help)

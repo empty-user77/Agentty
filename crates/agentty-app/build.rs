@@ -1,10 +1,17 @@
 //! Every platform: the build information Settings → About shows (`AGENTTY_BUILD_*`).
 //! Windows: also embeds Agentty's icon (resource 1, which GPUI uses for the window and taskbar
-//! icon; Explorer shows it for the .exe) and version information.
+//! icon; Explorer shows it for the .exe) and version information, and gives the main thread the
+//! stack it has elsewhere.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     build_info::emit();
+    // Windows gives the main thread 1 MB of stack (macOS and Linux: 8 MB), and the UI is drawn on
+    // it: a debug build, with its large frames, ran out as soon as a workspace had two tabs. Only
+    // address space is reserved; memory is used as the stack grows.
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:{}", 8 * 1024 * 1024);
+    }
     // Build scripts run on the host; resources are only compiled when building on Windows
     // (cross-checks from other hosts skip them, as GPUI's own manifest does).
     #[cfg(windows)]

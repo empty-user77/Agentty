@@ -424,6 +424,8 @@ pub struct Settings {
     /// Agents may ask (`agentty tasks`) to start parallel tasks in split panes; the user still
     /// confirms every request.
     pub agent_tasks: bool,
+    /// Scripts and other programs starting agents with `agentty run`.
+    pub outside_run: OutsideRun,
     /// Orchestration: a goal handed to an orchestrator agent that plans and runs a team. Off hides
     /// every way to start one, the strips on panes and the marks on workspaces, and stops following
     /// them (the Orchestration page still shows sessions and their links).
@@ -630,6 +632,18 @@ pub enum BoardRunMode {
     Worktree,
     /// Right in the project folder, on whatever is checked out there.
     ProjectFolder,
+}
+
+/// What happens when a program outside Agentty asks to start an agent (`agentty run`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutsideRun {
+    /// A dialog shows the request each time.
+    #[default]
+    Ask,
+    /// It starts at once (chosen in that dialog, or in the settings).
+    Allow,
+    Off,
 }
 
 /// What happens when a ticket's agent wants to split its work (`agentty tasks`).
@@ -1158,6 +1172,7 @@ impl Default for Settings {
             trash_retention_days: crate::workbench::TRASH_RETENTION_DAYS,
             auto_worktree: true,
             agent_tasks: true,
+            outside_run: OutsideRun::Ask,
             orchestration: true,
             orchestration_profile: OrchestrationProfile::default(),
             orchestration_helpers_off: Vec::new(),

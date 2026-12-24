@@ -960,6 +960,7 @@ impl Workbench {
             || self.clone_dialog.is_some()
             || self.install_hint.is_some()
             || !self.task_requests.is_empty()
+            || !self.run_requests.is_empty()
             || !self.db.approvals.is_empty()
             || self.remote_page.dialog_open()
             || self.todo_menu.is_some()

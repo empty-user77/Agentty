@@ -2,7 +2,8 @@
 //! and "Open With" to the running app itself; elsewhere each of those starts a new process,
 //! which would fight the first one over settings and workspace files. So the running Agentty
 //! records how to reach its socket (`<data dir>/instance.json`, private to the user), and a new
-//! launch hands its links and folders over and exits.
+//! launch hands its links and folders over and exits. `agentty run` finds the running Agentty the
+//! same way, on macOS too.
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -18,6 +19,12 @@ struct Instance {
 
 fn path() -> PathBuf {
     agentty_bridge::fsutil::data_dir().join("instance.json")
+}
+
+/// Connects to the running Agentty from outside its panes; `None` when there is none.
+pub fn connect() -> Option<crate::ipc::Stream> {
+    let instance = serde_json::from_slice::<Instance>(&std::fs::read(path()).ok()?).ok()?;
+    crate::ipc::connect_to(&instance.address, instance.token.as_deref()).ok()
 }
 
 /// Sends `arguments` to a running Agentty; `true` when one took them (this process should exit).

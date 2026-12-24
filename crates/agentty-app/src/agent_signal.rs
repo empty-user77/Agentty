@@ -14,7 +14,8 @@
 //! for the process tree (children of a pane inherit it, nothing else has it).
 //!
 //! A second Agentty launch (Windows / Linux single instance, see `instance.rs`) may hand over links
-//! and folders (`open`) and nothing else: same user on Unix, the launch token on Windows.
+//! and folders (`open`): same user on Unix, the launch token on Windows. The same callers may ask to
+//! start an agent (`run`, see `outside_run`), which the user has to agree to. Nothing else.
 
 use crate::ipc::Stream;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
@@ -92,7 +93,8 @@ fn pane_of_token(token: &str) -> Option<u64> {
 enum Caller {
     /// A process of this pane: its signals, notifications and browser requests are heard.
     Pane(u64),
-    /// A second Agentty launch of this user: may only hand over links and folders (`open`).
+    /// A process of this user outside every pane (a second Agentty launch, a script): may only hand
+    /// over links and folders (`open`) and ask the user to start an agent (`run`).
     Launcher,
     Nobody,
 }
@@ -189,6 +191,9 @@ pub enum SocketMessage {
     /// `tasks\t{"cwd":…,"tasks":[…]}` from `agentty tasks`: an agent asks to start work in parallel
     /// sessions; answered on `reply` once the user said yes or no.
     Tasks(TasksRequest),
+    /// `run\t{"prompt":…,"cwd":…}` from `agentty run`: a script outside Agentty (or a pane) asks to
+    /// start an agent; answered on `reply` once the user said yes or no.
+    Run(crate::outside_run::RunRequest),
     /// `tasksctl\t{"action":"status"|"send",…}` from `agentty tasks status|send`: a chat's lead
     /// asks about its workers or sends one a message; answered on `reply`.
     TasksCtl(TasksCtlRequest),
@@ -743,6 +748,31 @@ fn serve(stream: Stream, caller: Caller, debug: bool, tx: UnboundedSender<Socket
                         .unwrap_or_else(|_| browser_reply(Err("no answer from the user in time".into())))
                 }
                 Ok(_) => browser_reply(Err("bad request".into())),
+                Err(error) => browser_reply(Err(error)),
+            };
+            if let Some(writer) = writer.as_mut() {
+                use std::io::Write;
+                let _ = writeln!(writer, "{response}");
+            }
+            continue;
+        }
+        // Also from outside every pane: nothing starts before the user agreed.
+        if let Some(json) = line.strip_prefix("run\t").filter(|_| caller != Caller::Nobody) {
+            let request: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+            let response = match crate::outside_run::parse(&request) {
+                Ok(spec) => {
+                    let (reply, answer) = std::sync::mpsc::channel();
+                    let request = crate::outside_run::RunRequest { pane, spec, asked: std::time::Instant::now(), reply };
+                    if tx.unbounded_send(SocketMessage::Run(request)).is_err() {
+                        return;
+                    }
+                    answer.recv_timeout(crate::outside_run::ANSWER_WAIT).unwrap_or_else(|err| {
+                        browser_reply(Err(match err {
+                            std::sync::mpsc::RecvTimeoutError::Timeout => "no answer from the user in time".into(),
+                            std::sync::mpsc::RecvTimeoutError::Disconnected => "Agentty has no window open to ask in".into(),
+                        }))
+                    })
+                }
                 Err(error) => browser_reply(Err(error)),
             };
             if let Some(writer) = writer.as_mut() {
