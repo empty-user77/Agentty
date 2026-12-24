@@ -50,6 +50,7 @@ mod native;
 #[cfg_attr(not(target_os = "macos"), path = "platform/fallback/notifications.rs")]
 mod notifications;
 mod open_in;
+mod outside_run;
 mod platform;
 mod plugins;
 mod plugins_mcp;
@@ -670,6 +671,11 @@ fn main() {
         std::process::exit(tasks_cli::run(&args[2..]));
     }
 
+    // `agentty run …`: a script outside Agentty starts an agent (after the user agrees).
+    if args.get(1).map(String::as_str) == Some("run") {
+        std::process::exit(outside_run::run(&args[2..]));
+    }
+
     // `agentty plan`: an orchestrator hands its plan to the Orchestration page.
     if args.get(1).map(String::as_str) == Some("plan") {
         std::process::exit(tasks_cli::run_plan(&args[2..]));
@@ -793,10 +799,8 @@ fn main() {
         let _ = std::thread::Builder::new().name("account-folders".into()).spawn(workbench::tidy_account_folders);
         let signals = match agent_signal::start() {
             Ok((socket, rx)) => {
-                if !cfg!(target_os = "macos") {
-                    instance::register(&socket);
-                    cx.on_app_quit(|_| async { instance::unregister() }).detach();
-                }
+                instance::register(&socket);
+                cx.on_app_quit(|_| async { instance::unregister() }).detach();
                 // `cx.quit()` never drops the global: the socket and its folder go here, or they wait
                 // for the next launch's sweep.
                 let address = socket.address.clone();
@@ -1016,6 +1020,10 @@ fn main() {
                                         let _ = request.reply.send(agent_signal::browser_reply(Err("the asking pane is gone".into())));
                                     }
                                 }
+                            }
+                            // No window: the request is dropped with its `reply`, which answers it.
+                            agent_signal::SocketMessage::Run(request) => {
+                                with_active_workbench(cx, |workbench, window, cx| workbench.ask_to_run(request, window, cx));
                             }
                             agent_signal::SocketMessage::TasksCtl(request) => {
                                 match windows.iter().find(|w| w.read(cx).is_ok_and(|wb| wb.has_pane(request.pane, cx))).copied() {

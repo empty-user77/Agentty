@@ -63,6 +63,7 @@ pub fn orchestration_color() -> u32 {
     orchestration::RUNNING
 }
 mod orchestrator;
+mod outside_run;
 mod palette;
 pub mod panes;
 mod persist;
@@ -896,6 +897,10 @@ pub struct Workbench {
     prompt_queue: std::collections::VecDeque<agentty_bridge::plugins::PromptRequest>,
     /// Parallel tasks agents asked for (`agentty tasks`), waiting for the user; the first is shown.
     task_requests: std::collections::VecDeque<crate::agent_signal::TasksRequest>,
+    /// `agentty run` requests waiting for the user.
+    run_requests: std::collections::VecDeque<crate::outside_run::RunRequest>,
+    /// Since when the first of them is on screen.
+    run_shown: Option<std::time::Instant>,
     /// Chat tabs, by their lead agent's pane: the tab's first pane is drawn as a chat, the others
     /// are the workers it started.
     chats: HashMap<gpui::EntityId, chat::ChatState>,
@@ -1228,6 +1233,8 @@ impl Workbench {
             prompt_dialog: None,
             prompt_queue: std::collections::VecDeque::new(),
             task_requests: std::collections::VecDeque::new(),
+            run_requests: std::collections::VecDeque::new(),
+            run_shown: None,
             chats: HashMap::new(),
             chat_modes: HashMap::new(),
             chat_select: None,
@@ -4283,6 +4290,7 @@ impl Render for Workbench {
             .children(self.render_run_add_dialog(cx))
             .children(self.render_prompt_dialog(cx))
             .children(self.render_tasks_dialog(cx))
+            .children(self.render_outside_run_dialog(cx))
             .children(self.render_clone_dialog(cx))
             .children(self.render_db_approval(cx))
             .children(self.render_harness_dialog(cx))
@@ -5811,6 +5819,7 @@ impl Workbench {
                     dialog.goal.update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
+            "run-answer" => self.debug_answer_outside_run(argument, cx),
             "type" => {
                 if let Some(pane) = self.active_pane() {
                     let bytes = crate::debug::unescape(argument).into_bytes();

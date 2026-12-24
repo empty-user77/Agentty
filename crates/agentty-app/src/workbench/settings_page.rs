@@ -1436,6 +1436,19 @@ impl Workbench {
                 cx.listener(move |_, _: &ClickEvent, _, cx| update_settings(cx, move |s| s.agent_bar_position = position)),
             ));
         }
+        let mut outside_run = chip_row();
+        for (choice, key) in [
+            (crate::settings::OutsideRun::Ask, "run_outside.setting_ask"),
+            (crate::settings::OutsideRun::Allow, "run_outside.always"),
+            (crate::settings::OutsideRun::Off, "run_outside.setting_off"),
+        ] {
+            outside_run = outside_run.child(chip(
+                SharedString::from(format!("outside-run-{choice:?}")),
+                t(cx, key),
+                prefs.outside_run == choice,
+                cx.listener(move |_, _: &ClickEvent, _, cx| update_settings(cx, move |s| s.outside_run = choice)),
+            ));
+        }
         // First: how agents open, as the onboarding asks it (a picture of each).
         let modes = div().flex().gap_3().pb_2().children(
             [false, true].map(|on| super::onboarding_setup::mode_card("settings-mode", on, prefs.chat_view == on, 120., cx).w(px(300.))),
@@ -1470,7 +1483,8 @@ impl Workbench {
                         t(cx, "settings.agent_tasks"),
                         t(cx, "settings.agent_tasks_hint"),
                         toggle("agent-tasks", prefs.agent_tasks, |s| s.agent_tasks = !s.agent_tasks, cx),
-                    )),
+                    ))
+                    .child(row_with_hint(t(cx, "run_outside.setting"), t(cx, "run_outside.setting_hint"), outside_run)),
             )
             .child(
                 section_with_hint(t(cx, "ai.advisor"), t(cx, "ai.advisor_hint"))

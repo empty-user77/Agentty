@@ -71,6 +71,20 @@ Ask an agent to split work up — "do A, B and C in parallel". It asks Agentty, 
 
 You confirm every such request; an agent cannot start panes on its own.
 
+## Starting an agent from a script
+
+`agentty run` starts an agent from any terminal or script, also outside Agentty, while Agentty is running:
+
+```sh
+agentty run --agent codex --prompt "Review this branch, focus on clean implementation"
+```
+
+It works in the current folder, or the one given with `--cwd`; `--worktree` gives it a new worktree and branch. `--prompt-file` reads the prompt from a file and `--title` names the workspace. The command prints what it started as JSON and does not wait for the agent to finish.
+
+Agentty shows the whole prompt and starts nothing until you agree. **Always allow** lets later requests start without asking: any program on your account can then start an agent. Change it under **Settings → AI settings → Programs outside Agentty can start agents**. A request from one of Agentty's own terminals always asks.
+
+On macOS the command is inside the app: `/Applications/Agentty.app/Contents/MacOS/agentty`.
+
 ## The file editor
 
 Click a file in the files panel to open it next to your terminals: syntax colors for the common languages, brackets and quotes typed in pairs (the matching bracket boxed), **⌘/** to comment lines out, **⌥↑** / **⌥↓** to move them, undo and redo, **⌘S** to save, **⇧⌥F** to format with the formatter you have installed (Prettier, google-java-format, ktlint, rustfmt, gofmt, Black) or, without it, the language server. With **Format the file when saving** on (**Settings → Project → File editor**), **⌘S** formats first.

@@ -64,6 +64,7 @@ Agentty는 모든 것을 `~/.agentty/`에 저장합니다. 대부분은 **설정
 | `resumeBar` | 예전 세션이 있는 폴더에 들어가면 이어가기를 제안 |
 | `autoWorktree` | 작업 중인 프로젝트의 두 번째 세션에 전용 워크트리 제공 |
 | `agentTasks` | 에이전트가 병렬 작업 시작을 요청할 수 있게 하되 매번 확인 |
+| `outsideRun` | Agentty 밖에서 실행한 `agentty run`: `ask`(기본), `allow`, `off`. 내보낸 설정에는 포함되지 않음 |
 | `orchestration` | 오케스트레이션 사용. 끄면 시작 메뉴와 오케스트레이션 표시가 모두 숨겨짐 |
 | `orchestrationProfile` | 새 오케스트레이션의 기본 모델: `balanced`, `quality`, `economy` |
 | `orchestrationHelpersOff` | 새 오케스트레이션이 기본으로 빼는 다른 에이전트(`codex`, `gemini`, `agy`) |

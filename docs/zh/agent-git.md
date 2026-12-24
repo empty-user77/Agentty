@@ -71,6 +71,20 @@ Agentty 只会删除该目录下的工作树。你自己创建的工作树只会
 
 每一次这样的请求都要你确认；智能体无法自行开启窗格。
 
+## 从脚本启动智能体
+
+Agentty 运行时，可以用 `agentty run` 从任何终端或脚本（包括 Agentty 外部）启动智能体：
+
+```sh
+agentty run --agent codex --prompt "Review this branch, focus on clean implementation"
+```
+
+它在当前文件夹或 `--cwd` 指定的文件夹中工作；`--worktree` 会新建工作树和分支。`--prompt-file` 从文件读取提示，`--title` 为工作区命名。命令以 JSON 输出所启动的内容，不会等待智能体完成。
+
+Agentty 会显示完整提示，在您同意之前不会启动任何内容。选择**始终允许**后，之后的请求将直接启动：您账户中的任何程序都可以启动智能体。可在**设置 → AI 设置 → Agentty 外部的程序可启动智能体**中更改。来自 Agentty 自身终端的请求始终会询问。
+
+在 macOS 上，该命令位于应用内：`/Applications/Agentty.app/Contents/MacOS/agentty`。
+
 ## 文件编辑器
 
 在文件面板中点击文件，它会在终端旁打开：常见语言的语法高亮、成对输入的括号和引号（匹配的括号会框出）、用 **⌘/** 注释行、用 **⌥↑** / **⌥↓** 移动行、撤销与重做、**⌘S** 保存，以及用你已安装的格式化工具（Prettier、google-java-format、ktlint、rustfmt、gofmt、Black）整理的 **⇧⌥F**，没有时由语言服务器整理。在 **设置 → 项目 → 文件编辑器** 中开启 **保存时格式化文件** 后，**⌘S** 会先格式化再保存。

@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "browser",
     "signal",
     "tasks",
+    "run",
     "plan",
     "db",
     "worktree-for",

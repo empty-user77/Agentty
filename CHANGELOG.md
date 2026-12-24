@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `agentty run --prompt "…"` starts an agent from a script or a terminal outside Agentty, in the current folder or
+  a new worktree (`--worktree`), with the agent of your choice (`--agent`). Agentty shows the prompt and asks first;
+  **Always allow** lets later requests start without asking (#321).
+
+### Fixed
+- Windows: the main thread has the same stack size as on macOS and Linux. A development build closed with a stack
+  overflow once a workspace had two tabs.
+
 ## [0.4.16] - 2026-12-15
 
 ### Added

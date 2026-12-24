@@ -64,6 +64,7 @@ Secrets are never in these files. They live in the operating system's credential
 | `resumeBar` | Offer earlier sessions when a terminal enters their folder |
 | `autoWorktree` | A second session in a busy project gets its own worktree |
 | `agentTasks` | Agents may ask to start parallel tasks; you confirm each one |
+| `outsideRun` | `agentty run` from outside Agentty: `ask` (default), `allow` or `off`. Not part of an exported configuration |
 | `orchestration` | Use orchestration: off hides every way to start one and the orchestration marks |
 | `orchestrationProfile` | Models a new orchestration starts with: `balanced`, `quality` or `economy` |
 | `orchestrationHelpersOff` | Other agents installed (`codex`, `gemini`, `agy`) a new orchestration leaves out |
