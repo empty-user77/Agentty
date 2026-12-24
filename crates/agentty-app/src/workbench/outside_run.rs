@@ -26,8 +26,11 @@ fn decide(setting: OutsideRun, from_pane: bool) -> OutsideRun {
 /// click, or one meant for what was there before, must not approve a request nobody has read.
 const READ_FIRST: Duration = Duration::from_millis(700);
 
-fn may_answer(shown_for: Option<Duration>) -> bool {
-    shown_for.is_some_and(|shown| shown >= READ_FIRST)
+/// `front`: the request a click would answer (its `asked`); `drawn`: the one last drawn, and since
+/// when. Counted from the drawing: while a pane opens the window stands still, and a click made then
+/// arrives late, before the next request was ever on screen.
+fn may_answer(front: Instant, drawn: Option<(Instant, Instant)>, now: Instant) -> bool {
+    drawn.is_some_and(|(request, since)| request == front && now.duration_since(since) >= READ_FIRST)
 }
 
 impl Workbench {
@@ -39,11 +42,7 @@ impl Workbench {
             OutsideRun::Off => refuse(request, "starting agents from outside is turned off in Agentty's settings"),
             OutsideRun::Allow => self.start_outside_run(request, false, cx),
             OutsideRun::Ask => {
-                let front = self.run_requests.front().map(|waiting| waiting.asked);
                 self.run_requests.retain(|waiting| waiting.asked.elapsed() < ANSWER_WAIT);
-                if front.is_none() || front != self.run_requests.front().map(|waiting| waiting.asked) {
-                    self.run_shown = Some(Instant::now());
-                }
                 if self.run_requests.len() >= MAX_WAITING {
                     return refuse(request, "too many requests are waiting for the user's answer");
                 }
@@ -67,11 +66,11 @@ impl Workbench {
     }
 
     fn answer_outside_run(&mut self, yes: bool, always: bool, cx: &mut Context<Self>) {
-        if !may_answer(self.run_shown.map(|shown| shown.elapsed())) {
+        let Some(front) = self.run_requests.front().map(|request| request.asked) else { return };
+        if !may_answer(front, self.run_drawn.get(), Instant::now()) {
             return;
         }
         let Some(request) = self.run_requests.pop_front() else { return };
-        self.run_shown = Some(Instant::now());
         cx.notify();
         if !yes {
             let _ = request.reply.send(browser_reply(Err("the user declined the request".into())));
@@ -128,7 +127,7 @@ impl Workbench {
             }
             let opened = cx.update_window(handle, |_, window, cx| {
                 this.update(cx, |this, cx| -> Result<Pane, String> {
-                    let pane = this.spawn_with_prompt(pick, &spec.prompt, Some(&spec.title), cwd, None, cx)?;
+                    let pane = this.spawn_with_prompt_here(pick, &spec.prompt, Some(&spec.title), cwd, None, cx)?;
                     this.place_outside_run(&pane, &spec.title, cx);
                     if show {
                         this.show_outside_run(&pane, window, cx);
@@ -183,6 +182,9 @@ impl Workbench {
 
     pub(super) fn render_outside_run_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let request = self.run_requests.front()?;
+        if self.run_drawn.get().is_none_or(|(drawn, _)| drawn != request.asked) {
+            self.run_drawn.set(Some((request.asked, Instant::now())));
+        }
         let spec = &request.spec;
         let agent = match self.outside_run_agent(spec.agent.as_deref(), cx) {
             Some(pick) => pick.name().to_string(),
@@ -300,9 +302,15 @@ mod tests {
 
     #[test]
     fn a_double_click_does_not_answer_the_next_request() {
-        assert!(!may_answer(None));
-        assert!(!may_answer(Some(Duration::from_millis(200))));
-        assert!(may_answer(Some(Duration::from_secs(1))));
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let (first, second) = (start, after(1));
+        assert!(!may_answer(first, None, after(5000)), "not drawn yet");
+        assert!(!may_answer(first, Some((first, after(100))), after(300)));
+        assert!(may_answer(first, Some((first, after(100))), after(1100)));
+        // The window stood still for seconds after the first answer: the second is not drawn yet.
+        assert!(!may_answer(second, Some((first, after(100))), after(9000)));
+        assert!(!may_answer(second, Some((second, after(9000))), after(9100)));
     }
 
     #[test]

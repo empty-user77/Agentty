@@ -899,8 +899,8 @@ pub struct Workbench {
     task_requests: std::collections::VecDeque<crate::agent_signal::TasksRequest>,
     /// `agentty run` requests waiting for the user.
     run_requests: std::collections::VecDeque<crate::outside_run::RunRequest>,
-    /// Since when the first of them is on screen.
-    run_shown: Option<std::time::Instant>,
+    /// The one last drawn (its `asked`), and since when.
+    run_drawn: std::cell::Cell<Option<(std::time::Instant, std::time::Instant)>>,
     /// Chat tabs, by their lead agent's pane: the tab's first pane is drawn as a chat, the others
     /// are the workers it started.
     chats: HashMap<gpui::EntityId, chat::ChatState>,
@@ -1234,7 +1234,7 @@ impl Workbench {
             prompt_queue: std::collections::VecDeque::new(),
             task_requests: std::collections::VecDeque::new(),
             run_requests: std::collections::VecDeque::new(),
-            run_shown: None,
+            run_drawn: Default::default(),
             chats: HashMap::new(),
             chat_modes: HashMap::new(),
             chat_select: None,

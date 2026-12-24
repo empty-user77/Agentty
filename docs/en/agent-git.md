@@ -79,7 +79,7 @@ You confirm every such request; an agent cannot start panes on its own.
 agentty run --agent codex --prompt "Review this branch, focus on clean implementation"
 ```
 
-It works in the current folder, or the one given with `--cwd`; `--worktree` gives it a new worktree and branch. `--prompt-file` reads the prompt from a file and `--title` names the workspace. The command prints what it started as JSON and does not wait for the agent to finish.
+It works in the current folder, or the one given with `--cwd`; `--worktree` gives it a new worktree and branch. Without it the agent shares the folder, also when another agent already works there. `--prompt-file` reads the prompt from a file and `--title` names the workspace. The command prints what it started as JSON and does not wait for the agent to finish.
 
 Agentty shows the whole prompt and starts nothing until you agree. **Always allow** lets later requests start without asking: any program on your account can then start an agent. Change it under **Settings → AI settings → Programs outside Agentty can start agents**. A request from one of Agentty's own terminals always asks.
 

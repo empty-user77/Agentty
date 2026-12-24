@@ -79,7 +79,7 @@ Agentty 运行时，可以用 `agentty run` 从任何终端或脚本（包括 Ag
 agentty run --agent codex --prompt "Review this branch, focus on clean implementation"
 ```
 
-它在当前文件夹或 `--cwd` 指定的文件夹中工作；`--worktree` 会新建工作树和分支。`--prompt-file` 从文件读取提示，`--title` 为工作区命名。命令以 JSON 输出所启动的内容，不会等待智能体完成。
+它在当前文件夹或 `--cwd` 指定的文件夹中工作；`--worktree` 会新建工作树和分支。不加时，即使已有其他智能体在该文件夹中工作，也会共用该文件夹。`--prompt-file` 从文件读取提示，`--title` 为工作区命名。命令以 JSON 输出所启动的内容，不会等待智能体完成。
 
 Agentty 会显示完整提示，在您同意之前不会启动任何内容。选择**始终允许**后，之后的请求将直接启动：您账户中的任何程序都可以启动智能体。可在**设置 → AI 设置 → Agentty 外部的程序可启动智能体**中更改。来自 Agentty 自身终端的请求始终会询问。
 
