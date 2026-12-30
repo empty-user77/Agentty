@@ -504,6 +504,42 @@ mod agent_tests {
     }
 
     #[test]
+    fn sign_in_commands_are_recognized() {
+        let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        for line in [
+            "python3 /sdk/lib/gcloud.py auth login",
+            "python3 /sdk/lib/gcloud.py auth application-default login",
+            "python -m azure.cli login",
+            "aws sso login",
+            "node /x/bin/firebase login:ci",
+            "node /x/bin/wrangler LOGIN",
+        ] {
+            assert!(is_login_command(&args(line)), "{line}");
+        }
+        for line in ["node server.js", "npx vite --port 5173", "python manage.py runserver", "login --port 3000", "next dev --auth-url x"] {
+            assert!(!is_login_command(&args(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_new_port_is_asked_only_after_a_wait_and_a_sign_in_never() {
+        use std::time::Duration;
+        let mut answers = HttpAnswers::default();
+        let start = std::time::Instant::now();
+        let (server, login) = ((10, 3000), (20, 8085));
+        let is_login = |pid: u32| pid == 20;
+        // First seen: nobody is asked.
+        assert!(ports_to_ask(&mut answers, &[server, login], start, is_login).is_empty());
+        // Still too early.
+        let early = start + HTTP_FIRST_ASK - Duration::from_millis(1);
+        assert!(ports_to_ask(&mut answers, &[server, login], early, is_login).is_empty());
+        // After the wait the server is asked once; the sign-in's callback port never.
+        let later = start + HTTP_FIRST_ASK;
+        assert_eq!(ports_to_ask(&mut answers, &[server, login], later, is_login), vec![(server, 0)]);
+        assert!(matches!(answers.get(&login), Some((HttpAnswer::Other, _))));
+    }
+
+    #[test]
     fn only_ports_answering_http_count_as_servers() {
         for (reply, expected) in [
             (Some(&b"HTTP/1.1 404 Not Found\r\n\r\n"[..]), Some(true)),
@@ -682,6 +718,10 @@ fn is_agent_cli(pid: u32) -> bool {
 /// What a port said when it was asked for a page.
 #[derive(Clone, Copy)]
 enum HttpAnswer {
+    /// Seen, not asked yet (see `HTTP_FIRST_ASK`).
+    Unasked {
+        since: std::time::Instant,
+    },
     Web,
     Other,
     /// Nothing yet (a dev server still building): asked again `HTTP_RETRY` later, `HTTP_TRIES`
@@ -694,6 +734,8 @@ enum HttpAnswer {
 }
 
 const HTTP_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a new listener is left alone before it is asked anything.
+const HTTP_FIRST_ASK: std::time::Duration = std::time::Duration::from_secs(5);
 const HTTP_TRIES: u8 = 3;
 /// An answer not needed for this long is dropped (its server is gone, or the pid was reused).
 const HTTP_FORGET: std::time::Duration = std::time::Duration::from_secs(120);
@@ -711,21 +753,9 @@ fn web_ports<'a>(found: impl Iterator<Item = (u32, &'a [u16])>) -> std::collecti
     let ask: Vec<((u32, u16), u8)> = {
         let mut answers = HTTP_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
         let answers = answers.get_or_insert_with(Default::default);
-        let now = Instant::now();
-        answers.retain(|_, (_, seen)| now.duration_since(*seen) < HTTP_FORGET);
-        pairs
-            .iter()
-            .filter_map(|key| match answers.get_mut(key) {
-                None => Some((*key, 0)),
-                Some((answer, seen)) => {
-                    *seen = now;
-                    match *answer {
-                        HttpAnswer::Silent { at, tries } if at.elapsed() >= HTTP_RETRY => Some((*key, tries)),
-                        _ => None,
-                    }
-                }
-            })
-            .collect()
+        let mut logins: std::collections::HashMap<u32, bool> = Default::default();
+        let is_login = |pid: u32| *logins.entry(pid).or_insert_with(|| is_login_command(&process_args(pid)));
+        ports_to_ask(answers, &pairs, Instant::now(), is_login)
     };
     let asked: Vec<((u32, u16), u8, Option<bool>)> = std::thread::scope(|scope| {
         let handles: Vec<_> =
@@ -745,6 +775,46 @@ fn web_ports<'a>(found: impl Iterator<Item = (u32, &'a [u16])>) -> std::collecti
         answers.insert(key, (answer, now));
     }
     pairs.into_iter().filter(|key| matches!(answers.get(key), Some((HttpAnswer::Web, _)))).collect()
+}
+
+/// Which of `pairs` to ask now, with the tries each had: a port seen for the first time waits
+/// `HTTP_FIRST_ASK` (a one-shot sign-in callback takes the first request it gets as the browser's
+/// redirect — `gcloud auth login` failed with "Missing code parameter"), a sign-in command's ports
+/// are never asked, and a silent one is asked again after `HTTP_RETRY`.
+fn ports_to_ask(
+    answers: &mut HttpAnswers,
+    pairs: &[(u32, u16)],
+    now: std::time::Instant,
+    mut is_login: impl FnMut(u32) -> bool,
+) -> Vec<((u32, u16), u8)> {
+    answers.retain(|_, (_, seen)| now.duration_since(*seen) < HTTP_FORGET);
+    pairs
+        .iter()
+        .filter_map(|&key| match answers.get_mut(&key) {
+            None => {
+                let answer = if is_login(key.0) { HttpAnswer::Other } else { HttpAnswer::Unasked { since: now } };
+                answers.insert(key, (answer, now));
+                None
+            }
+            Some((answer, seen)) => {
+                *seen = now;
+                match *answer {
+                    HttpAnswer::Unasked { since } if now.duration_since(since) >= HTTP_FIRST_ASK => Some((key, 0)),
+                    HttpAnswer::Silent { at, tries } if now.duration_since(at) >= HTTP_RETRY => Some((key, tries)),
+                    _ => None,
+                }
+            }
+        })
+        .collect()
+}
+
+/// A command that signs in (`gcloud auth login`, `az login`, `aws sso login`, `firebase login:ci`):
+/// the port it opens is the browser's way back to it, not a server of the user's.
+fn is_login_command(args: &[String]) -> bool {
+    args.iter().skip(1).any(|arg| {
+        let arg = arg.to_ascii_lowercase();
+        arg == "login" || arg == "auth" || arg.starts_with("login:")
+    })
 }
 
 /// Whether the local `port` answers a plain HTTP request like a web server (or with a TLS alert:
