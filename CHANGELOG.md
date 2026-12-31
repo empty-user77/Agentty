@@ -5,12 +5,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-31
+
 ### Added
 - `agentty run --prompt "…"` starts an agent from a script or a terminal outside Agentty, in the current folder or
   a new worktree (`--worktree`), with the agent of your choice (`--agent`). Agentty shows the prompt and asks first;
   **Always allow** lets later requests start without asking (#321).
 
 ### Fixed
+- Sign-ins that wait for the browser on a local port (`gcloud auth login`, `az login`, `aws sso login`,
+  `firebase login`, …) sometimes failed in an Agentty terminal with "Missing code parameter": Agentty's check for
+  dev servers reached the port first. A sign-in command's port is no longer checked, and any new port is left alone
+  for a few seconds before it is (#323).
 - Windows: the main thread has the same stack size as on macOS and Linux. A development build closed with a stack
   overflow once a workspace had two tabs.
 
